@@ -85,7 +85,9 @@ async (options) => {
     // карточки. Пустая полоса — самая высокая по вертикали часть карточки (с верхом и низом), где нет ни одного «листа»:
     // строки текста (по текстовым узлам), img, svg, video, canvas, iframe, поля форм, элементы с background-image; блок с
     // рамкой листом не считается (растянутый flex-1 пуст). Находка: полоса от minVoid px и от minVoidShare высоты карточки.
-    // Проверяется не больше maxCards карточек на страницу; на родителя — одна находка, с самой большой полосой.
+    // На родителя — одна находка, с самой большой полосой. Цена не зависит от места секции на странице: предела «первые N
+    // карточек страницы» нет; разбирается каждая высокая карточка, кроме разделов страницы (`PAGE_PARTS`), а карточка с
+    // поддеревом больше maxSubtree элементов — не карточка, а целый блок страницы — не разбирается.
     cardVoid: {
       minCards: 2,
       boxShare: 0.9,
@@ -93,17 +95,43 @@ async (options) => {
       minVoid: 200,
       minVoidShare: 0.3,
       minImageShare: 0.6,
-      maxCards: 60,
+      maxSubtree: 150,
     },
-    // image-cropped (29.11). Ряды карточек (`rows`), первая картинка каждой карточки (`firstImage`): object-fit: cover,
+    // Набор карточек для image-cropped и image-fit-mixed (30.11). Судят не по ряду, а по набору: дети одного родителя
+    // (карточки `isCardLike`, не разделы страницы), от двух штук, чья ширина не больше чем в widthRatio раза шире самой
+    // узкой в группе. Все ряды сетки, столбик на телефоне и лента с прокруткой — один набор, поэтому вердикт и совет
+    // одинаковы на компьютере и телефоне. В набор идут фото с рамками одного размера: ширина и высота рамки в пределах
+    // ±frameTolerance от медианных. Фото карточки — не фон и не полоса: не идёт в набор фото, под которым не меньше
+    // maxTextOver площади текстовых строк карточки (текст поверх фото, баннер; значок на фото долю почти не меняет, а у
+    // карточки без текста доля 0), и фото в рамке, вытянутой сильнее maxElongation к 1 (в любую сторону: на полосе
+    // object-cover режет любой снимок по определению, совет «пропорции снимка» дал бы баннер в полэкрана).
+    imageSet: { widthRatio: 1.2, frameTolerance: 0.1, maxTextOver: 0.6, maxElongation: 2 },
+    // image-cropped (29.11). Набор карточек (`imageSet`), первая картинка каждой карточки (`firstImage`): object-fit: cover,
     // загружена, не SVG, рамка (содержимое `img`) не меньше minFrame px по обеим сторонам и шириной от minCardShare ширины
     // карточки (аватар — не фото). Видимая доля кадра = min(r, 1/r), r = пропорции рамки / пропорции файла. Находка:
-    // таких картинок в ряду от minImages, и медиана доли ниже minShare (обрезана у большинства, а не у одной).
+    // таких картинок в наборе от minImages, и медиана доли ниже minShare (обрезана у большинства, а не у одной).
     imageCropped: { minImages: 2, minFrame: 120, minCardShare: 0.5, minShare: 0.65 },
-    // image-fit-mixed (29.11). Те же ряды и картинки, но object-fit: contain или scale-down и рамка от minFrame px (ряд
-    // логотипов — не находка). Заполненная доля рамки = min(r, 1/r). Находка: разброс (max − min) по ряду от minSpread и
-    // наименьшая доля ниже maxMin.
-    imageFitMixed: { minImages: 2, minFrame: 160, minCardShare: 0.5, minSpread: 0.25, maxMin: 0.7 },
+    // image-fit-mixed (29.11). Тот же набор и картинки, но object-fit: contain или scale-down и рамка от minFrame px (ряд
+    // логотипов — не находка). Заполненная доля рамки = min(r, 1/r). Находка: разброс (max − min) по набору от minSpread и
+    // наименьшая доля ниже maxMin. Поля, которых глаз не видит, долю не уменьшают (студийное фото на белом, 30.11): край
+    // снимка со сторон с полями (по edgeStrip его размера, edgeSamples точек на сторону) сравнивается с плашкой под ним
+    // (цвет по каждому каналу из 255; при mix-blend-mode: multiply край — снимок × плашка). Поля видны, когда от marginShare
+    // точек края отличаются от плашки больше чем на marginDiff; тогда доля — геометрическая, иначе рамка считается
+    // заполненной (100 %). Пиксели читаются только у наборов, где у кого-то поля глубже maxMin: не больше maxReads
+    // картинок на страницу и readMs на всё чтение; не прочитано (нет CORS, ошибка, не успели) — поля видимы.
+    imageFitMixed: {
+      minImages: 2,
+      minFrame: 160,
+      minCardShare: 0.5,
+      minSpread: 0.25,
+      maxMin: 0.7,
+      marginDiff: 12,
+      marginShare: 0.5,
+      edgeStrip: 0.01,
+      edgeSamples: 8,
+      maxReads: 24,
+      readMs: 1500,
+    },
   };
 
   const MAX_PER_CODE = 6;
@@ -991,6 +1019,21 @@ async (options) => {
     );
   };
   const LEAF_TAGS = new Set(['IMG', 'SVG', 'VIDEO', 'CANVAS', 'IFRAME', 'INPUT', 'SELECT', 'TEXTAREA']);
+  // Видимые текстовые узлы карточки (с непустым текстом, не служебные теги), каждый — отрезком Range.
+  const textRanges = (card) => {
+    const ranges = [];
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      const shown =
+        /\S/.test(node.textContent) && !SKIP_TEXT_TAGS.has(parent.tagName) && parent.checkVisibility(VISIBLE_OPTIONS);
+      if (!shown) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      ranges.push(range);
+    }
+    return ranges;
+  };
   // «Листья» карточки: то, что глаз видит как содержимое. Блок с рамкой листом не считается.
   const leafRects = (card) => {
     const rects = [];
@@ -998,17 +1041,7 @@ async (options) => {
       const leaf = LEAF_TAGS.has(el.tagName.toUpperCase()) || styleOf(el).backgroundImage !== 'none';
       if (leaf && isVisible(el)) rects.push(rectOf(el));
     }
-    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (
-        !/\S/.test(node.textContent) ||
-        SKIP_TEXT_TAGS.has(parent.tagName) ||
-        !parent.checkVisibility(VISIBLE_OPTIONS)
-      )
-        continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
+    for (const range of textRanges(card)) {
       const rect = range.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) rects.push(rect);
     }
@@ -1031,10 +1064,11 @@ async (options) => {
   const PAGE_PARTS = '[data-section], section, main, header, footer';
   const cardVoidOf = (kid) => {
     const rule = RULES.cardVoid;
-    const card = kid.matches(PAGE_PARTS) ? null : boxedCard(kid);
+    const card = boxedCard(kid);
     const fits =
       card !== null &&
       rectOf(card).height >= rule.minVoid &&
+      card.getElementsByTagName('*').length <= rule.maxSubtree &&
       !hasUrlImage(styleOf(card)) &&
       isShown(card) &&
       hasBigImage(card);
@@ -1044,13 +1078,11 @@ async (options) => {
   };
   const checkCardVoid = () => {
     const rule = RULES.cardVoid;
-    let examined = 0;
     for (const parent of all) {
-      if (examined >= rule.maxCards || parent.children.length < rule.minCards) continue;
+      if (parent.children.length < rule.minCards) continue;
       const kids = [...parent.children].filter(isCardLike);
       if (kids.length < rule.minCards) continue;
-      const tall = kids.filter((kid) => rectOf(kid).height >= rule.minVoid);
-      examined += tall.length;
+      const tall = kids.filter((kid) => rectOf(kid).height >= rule.minVoid && !kid.matches(PAGE_PARTS));
       const worst = tall
         .map(cardVoidOf)
         .filter((item) => item !== null)
@@ -1087,11 +1119,12 @@ async (options) => {
     };
   };
   const shotMemo = new Map();
-  // Первая картинка карточки с рамкой и долей кадра: min(r, 1/r), r — пропорции рамки к пропорциям файла.
+  // Первая картинка карточки с рамкой и долей кадра: min(r, 1/r), r — пропорции рамки к пропорциям файла. Слайд ленты,
+  // что окно карусели (overflow hidden) срезало целиком, тоже считается — если виден родитель набора, лента на экране.
   const shotOf = (card) => {
     if (shotMemo.has(card)) return shotMemo.get(card);
     const image = firstImage(card);
-    const usable = image !== null && isRaster(image) && isShown(image);
+    const usable = image !== null && isRaster(image) && (isShown(image) || isShown(card.parentElement));
     const frame = usable ? contentBox(image) : null;
     const natural = usable ? image.naturalWidth / image.naturalHeight : 0;
     const ratio = usable && frame.height > 0 ? frame.width / frame.height / natural : 0;
@@ -1102,16 +1135,65 @@ async (options) => {
     shotMemo.set(card, shot);
     return shot;
   };
-  const rowShots = (members, fits, rule) =>
-    members
-      .map(shotOf)
-      .filter(
-        (shot) =>
-          shot !== null &&
-          fits.includes(shot.fit) &&
-          Math.min(shot.frame.width, shot.frame.height) >= rule.minFrame &&
-          shot.frame.width >= rectOf(shot.card).width * rule.minCardShare,
-      );
+  // Набор однотипных карточек: дети одного родителя (не разделы страницы), ширина которых отличается от самой узкой в
+  // группе не больше чем в imageSet.widthRatio раза; от двух штук. Все ряды сетки, столбик на телефоне и лента с
+  // прокруткой — один набор, поэтому вердикт не зависит от того, сколько карточек уместилось в ряд на этом экране.
+  const setsOf = (parent) => {
+    const kids = [...parent.children]
+      .filter((kid) => isCardLike(kid) && !kid.matches(PAGE_PARTS))
+      .sort((a, b) => rectOf(a).width - rectOf(b).width);
+    const groups = [];
+    for (const kid of kids) {
+      const last = groups[groups.length - 1];
+      const fits = last !== undefined && rectOf(kid).width <= rectOf(last[0]).width * RULES.imageSet.widthRatio;
+      if (fits) last.push(kid);
+      else groups.push([kid]);
+    }
+    return groups.filter((members) => members.length >= 2);
+  };
+  const sets = [];
+  for (const parent of all) {
+    if (parent.children.length < 2 || !isVisible(parent)) continue;
+    for (const members of setsOf(parent)) sets.push({ parent, members });
+  }
+  // Рамки одного набора одного размера: ширина и высота в пределах imageSet.frameTolerance от медианных (карточка с
+  // иным устройством — другая вещь, её фото в вердикт не идёт).
+  const alike = (shots) => {
+    const width = median(shots.map((shot) => shot.frame.width));
+    const height = median(shots.map((shot) => shot.frame.height));
+    const near = (value, middle) => Math.abs(value - middle) <= middle * RULES.imageSet.frameTolerance;
+    return shots.filter((shot) => near(shot.frame.width, width) && near(shot.frame.height, height));
+  };
+  // Фото-фон, не фото карточки: почти весь текст карточки (строки по текстовым узлам) лежит поверх картинки. Значок на
+  // фото не в счёт — основной текст товарной карточки под фото; у карточки без текста доля 0.
+  const overMemo = new Map();
+  const textOverPhoto = (shot) => {
+    if (overMemo.has(shot)) return overMemo.get(shot);
+    const image = rectOf(shot.image);
+    const lines = textRanges(shot.card).flatMap((range) => [...range.getClientRects()]);
+    const total = lines.reduce((sum, line) => sum + line.width * line.height, 0);
+    const over = lines.reduce((sum, line) => sum + intersection(line, image), 0);
+    const result = total > 0 && over / total >= RULES.imageSet.maxTextOver;
+    overMemo.set(shot, result);
+    return result;
+  };
+  // Рамка-полоса: вытянута сильнее maxElongation (в любую сторону) — object-cover режет любой снимок по определению.
+  const isBand = (frame) =>
+    Math.max(frame.width / frame.height, frame.height / frame.width) > RULES.imageSet.maxElongation;
+  const setShots = (members, fits, rule) =>
+    alike(
+      members
+        .map(shotOf)
+        .filter(
+          (shot) =>
+            shot !== null &&
+            fits.includes(shot.fit) &&
+            Math.min(shot.frame.width, shot.frame.height) >= rule.minFrame &&
+            shot.frame.width >= rectOf(shot.card).width * rule.minCardShare &&
+            !isBand(shot.frame) &&
+            !textOverPhoto(shot),
+        ),
+    );
   const ASPECTS = [
     [1, 1],
     [4, 3],
@@ -1137,55 +1219,151 @@ async (options) => {
     }
     return [...best.values()];
   };
-  // Пропорции рамки по медианным пропорциям файлов ряда.
+  // Место находки (вырезка и обводка) — фото набора, что в окне ленты; нет таких — все.
+  const placeOf = (shots) => {
+    const seen = shots.filter((shot) => isShown(shot.image));
+    return (seen.length > 0 ? seen : shots).map((shot) => shot.image);
+  };
+  // Пропорции рамки по медианным пропорциям файлов набора.
   const frameAspect = (shots) => aspectClass(median(shots.map((shot) => shot.natural)));
 
-  const croppedRow = ({ parent, members }) => {
+  const croppedSet = ({ parent, members }) => {
     const rule = RULES.imageCropped;
-    const shots = rowShots(members, ['cover'], rule);
+    const shots = setShots(members, ['cover'], rule);
     const share = shots.length >= rule.minImages ? median(shots.map((shot) => shot.share)) : 1;
     return share < rule.minShare ? { parent, members, shots, share, score: 1 - share } : null;
   };
   const checkImageCropped = () => {
     for (const { members, shots, share, score } of worstPerParent(
-      rows.map(croppedRow).filter((item) => item !== null),
+      sets.map(croppedSet).filter((item) => item !== null),
     )) {
       report(
         'image-cropped',
         members[0],
-        `Фото в ${shots.length} карточках ряда обрезаны рамкой ${frameName(shots)}: видно около ${percent(share)} кадра (object-cover) · дай рамке пропорции снимков: ${frameAspect(shots)} w-full, img — size-full object-cover`,
-        shots.map((shot) => rectOf(shot.image)),
-        shots.map((shot) => shot.image),
+        `Фото в ${shots.length} карточках обрезаны рамкой ${frameName(shots)}: видно около ${percent(share)} кадра (object-cover) · дай рамке пропорции снимков: ${frameAspect(shots)} w-full, img — size-full object-cover`,
+        placeOf(shots).map(rectOf),
+        placeOf(shots),
         score,
       );
     }
   };
   checkImageCropped();
 
-  const mixedRow = ({ parent, members }) => {
+  // Поля видны глазу? Край самого снимка со сторон, где остаются поля, читается пикселями (копия картинки с
+  // crossOrigin → холст 8×8 на сторону) и сравнивается с плашкой под ним: фон картинки поверх фонов предков, а при
+  // mix-blend-mode: multiply (у картинки или её обёртки внутри карточки) цвет края — снимок × плашка. Пиксели не
+  // прочитаны (нет CORS, ошибка, не успели, сверх лимита) — поля считаются видимыми.
+  const edgeMemo = new Map();
+  const edgePen = (() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = RULES.imageFitMixed.edgeSamples;
+    canvas.height = RULES.imageFitMixed.edgeSamples;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.imageSmoothingQuality = 'high';
+    return context;
+  })();
+  const edgesOf = (copy) => {
     const rule = RULES.imageFitMixed;
-    const shots = rowShots(members, ['contain', 'scale-down'], rule);
-    const shares = shots.map((shot) => shot.share);
+    const n = rule.edgeSamples;
+    const width = copy.naturalWidth;
+    const height = copy.naturalHeight;
+    const thickX = Math.max(1, Math.round(width * rule.edgeStrip));
+    const thickY = Math.max(1, Math.round(height * rule.edgeStrip));
+    // сторона → [откуда на снимке (x, y, ширина, высота), во что на холсте (ширина, высота)]
+    const cuts = {
+      left: [0, 0, thickX, height, 1, n],
+      right: [width - thickX, 0, thickX, height, 1, n],
+      top: [0, 0, width, thickY, n, 1],
+      bottom: [0, height - thickY, width, thickY, n, 1],
+    };
+    try {
+      return Object.fromEntries(
+        Object.entries(cuts).map(([side, [x, y, w, h, toW, toH]]) => {
+          edgePen.clearRect(0, 0, n, n);
+          edgePen.drawImage(copy, x, y, w, h, 0, 0, toW, toH);
+          const data = edgePen.getImageData(0, 0, toW, toH).data;
+          return [side, Array.from({ length: n }, (_, index) => [...data.slice(index * 4, index * 4 + 4)])];
+        }),
+      );
+    } catch {
+      return null; // холст «испорчен» чужой картинкой без CORS
+    }
+  };
+  const readEdges = (url) =>
+    new Promise((resolve) => {
+      const copy = new Image();
+      copy.crossOrigin = 'anonymous';
+      copy.onload = () => {
+        edgeMemo.set(url, edgesOf(copy));
+        resolve();
+      };
+      copy.onerror = () => resolve();
+      copy.src = url;
+    });
+  const blendsMultiply = (shot) => {
+    for (let node = shot.image; node !== null && shot.card.contains(node); node = node.parentElement) {
+      if (styleOf(node).mixBlendMode === 'multiply') return true;
+    }
+    return false;
+  };
+  const marginsVisible = (shot) => {
+    const rule = RULES.imageFitMixed;
+    const edges = edgeMemo.get(shot.image.currentSrc);
+    if (!edges) return true;
+    const plate = over(rgbaOf(styleOf(shot.image).backgroundColor), backdropOf(shot.image));
+    const multiply = blendsMultiply(shot);
+    const sides = shot.frame.width / shot.frame.height > shot.natural ? ['left', 'right'] : ['top', 'bottom'];
+    const samples = sides.flatMap((side) => edges[side]);
+    const seen = samples.filter(([red, green, blue, alpha]) => {
+      const drawn = multiply
+        ? [red, green, blue].map((value, index) => (value * plate[index]) / 255)
+        : [red, green, blue];
+      return colorGap(over([...drawn, alpha], plate), plate) > rule.marginDiff;
+    });
+    return seen.length >= samples.length * rule.marginShare;
+  };
+
+  const FITS = ['contain', 'scale-down'];
+  // `shareOf` — какую долю рамки занимает снимок: по геометрии или с поправкой на то, что поля не видны (тогда рамка
+  // для глаза заполнена целиком).
+  const mixedSet = ({ parent, members }, shareOf) => {
+    const rule = RULES.imageFitMixed;
+    const shots = setShots(members, FITS, rule);
+    const shares = shots.map(shareOf);
     const wide =
       shots.length >= rule.minImages && spread(shares) >= rule.minSpread && Math.min(...shares) < rule.maxMin;
     return wide ? { parent, members, shots, shares, score: spread(shares) } : null;
   };
-  const checkImageFitMixed = () => {
+  const checkImageFitMixed = async () => {
+    const rule = RULES.imageFitMixed;
+    // Пиксели нужны только наборам, где у кого-то поля глубже maxMin (иначе находки нет при любом цвете краёв) и только
+    // снимкам с полями; худшие наборы — первыми, не больше maxReads адресов на страницу и readMs на всё чтение.
+    const urls = sets
+      .map((set) => setShots(set.members, FITS, rule))
+      .filter((shots) => shots.length >= rule.minImages && Math.min(...shots.map((shot) => shot.share)) < rule.maxMin)
+      .sort((a, b) => Math.min(...a.map((shot) => shot.share)) - Math.min(...b.map((shot) => shot.share)))
+      .flatMap((shots) => shots.filter((shot) => shot.share < 1).map((shot) => shot.image.currentSrc));
+    const wanted = [...new Set(urls)].slice(0, rule.maxReads);
+    await Promise.race([
+      Promise.all(wanted.map(readEdges)),
+      new Promise((resolve) => setTimeout(resolve, rule.readMs)),
+    ]);
+    const seenShare = (shot) => (marginsVisible(shot) ? shot.share : 1);
     for (const { members, shots, shares, score } of worstPerParent(
-      rows.map(mixedRow).filter((item) => item !== null),
+      sets.map((set) => mixedSet(set, seenShare)).filter((item) => item !== null),
     )) {
       report(
         'image-fit-mixed',
         members[0],
-        `Фото в ${shots.length} карточках ряда вписаны в рамки ${frameName(shots)} по-разному: занимают от ${percent(Math.min(...shares))} до ${percent(Math.max(...shares))} рамки (object-contain) · ` +
+        `Фото в ${shots.length} карточках вписаны в рамки ${frameName(shots)} по-разному: занимают от ${percent(Math.min(...shares))} до ${percent(Math.max(...shares))} рамки (object-contain) · ` +
           `заполни рамку одинаково: img — size-full object-cover, рамке — ${frameAspect(shots)} w-full (пропорции большинства снимков)`,
-        shots.map((shot) => rectOf(shot.image)),
-        shots.map((shot) => shot.image),
+        placeOf(shots).map(rectOf),
+        placeOf(shots),
         score,
       );
     }
   };
-  checkImageFitMixed();
+  await checkImageFitMixed();
 
   // ---- итог ---------------------------------------------------------------------------------------------------
 

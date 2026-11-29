@@ -80,7 +80,9 @@ async (options) => {
     // Фон предка с прозрачностью от opaque (из 255) считается непрозрачным.
     buttonPlain: { minHeight: 36, maxHeight: 80, minPadding: 12, colorDiff: 6, maxLabel: 40, minGroup: 3, opaque: 250 },
     // card-void (29.11). Ребёнок родителя, у которого от minCards детей-карточек (`isCardLike`), либо его потомок с видимой
-    // рамкой (`hasBox`) от boxShare площади ребёнка (вглубь до maxWrap уровней); высота от minVoid px, у самой карточки
+    // рамкой (`hasBox`) от boxShare площади ребёнка (вглубь до maxWrap уровней); высота от minVoid px (140: на живой пробе
+    // 29.11 при 200 пропустили мелкие плитки 292×427 с пустотой 171 px, 40 % высоты; прогон на сохранённых страницах при
+    // 160, 140 и 120 даёт одну и ту же новую находку и ни одной лишней), у самой карточки
     // нет фона-картинки; внутри крупная картинка (img, video или элемент с url()-фоном) шириной от minImageShare ширины
     // карточки. Пустая полоса — самая высокая по вертикали часть карточки (с верхом и низом), где нет ни одного «листа»:
     // строки текста (по текстовым узлам), img, svg, video, canvas, iframe, поля форм, элементы с background-image; блок с
@@ -92,7 +94,7 @@ async (options) => {
       minCards: 2,
       boxShare: 0.9,
       maxWrap: 2,
-      minVoid: 200,
+      minVoid: 140,
       minVoidShare: 0.3,
       minImageShare: 0.6,
       maxSubtree: 150,
@@ -105,7 +107,19 @@ async (options) => {
     // maxTextOver площади текстовых строк карточки (текст поверх фото, баннер; значок на фото долю почти не меняет, а у
     // карточки без текста доля 0), и фото в рамке, вытянутой сильнее maxElongation к 1 (в любую сторону: на полосе
     // object-cover режет любой снимок по определению, совет «пропорции снимка» дал бы баннер в полэкрана).
-    imageSet: { widthRatio: 1.2, frameTolerance: 0.1, maxTextOver: 0.6, maxElongation: 2 },
+    // Ленивые фото (29.11): слайд ленты за краем окна не загружен (`loading="lazy"`), а судят только загруженные, поэтому на
+    // телефоне и компьютере в набор попадали разные карточки одной ленты. Первые картинки карточек набора с
+    // loading="lazy" и без загрузки переводятся в eager, и проверка ждёт их не дольше loadMs на всех сразу; берутся не
+    // больше maxLoads картинок на страницу. Не успевшие — не идут в набор, как и раньше. Прокрутка страницы к ним
+    // не нужна, запросы идут теми же путями, что и у видимых картинок.
+    imageSet: {
+      widthRatio: 1.2,
+      frameTolerance: 0.1,
+      maxTextOver: 0.6,
+      maxElongation: 2,
+      loadMs: 1500,
+      maxLoads: 48,
+    },
     // image-cropped (29.11). Набор карточек (`imageSet`), первая картинка каждой карточки (`firstImage`): object-fit: cover,
     // загружена, не SVG, рамка (содержимое `img`) не меньше minFrame px по обеим сторонам и шириной от minCardShare ширины
     // карточки (аватар — не фото). Видимая доля кадра = min(r, 1/r), r = пропорции рамки / пропорции файла. Находка:
@@ -1156,6 +1170,28 @@ async (options) => {
     if (parent.children.length < 2 || !isVisible(parent)) continue;
     for (const members of setsOf(parent)) sets.push({ parent, members });
   }
+  // Ленивые первые картинки карточек наборов догружаются до вердикта (imageSet.loadMs, imageSet.maxLoads). Размеры после
+  // загрузки могут сдвинуться — кэш рамок сбрасывается, если что-то догружалось.
+  const isPending = (image) => image !== null && image.loading === 'lazy' && !image.complete;
+  const loadPending = async () => {
+    const rule = RULES.imageSet;
+    const pending = [...new Set(sets.flatMap((set) => set.members.map(firstImage)).filter(isPending))].slice(
+      0,
+      rule.maxLoads,
+    );
+    if (pending.length === 0) return;
+    const arrived = pending.map(
+      (image) =>
+        new Promise((resolve) => {
+          image.addEventListener('load', resolve, { once: true });
+          image.addEventListener('error', resolve, { once: true });
+        }),
+    );
+    for (const image of pending) image.loading = 'eager';
+    await Promise.race([Promise.all(arrived), new Promise((resolve) => setTimeout(resolve, rule.loadMs))]);
+    rectCache.clear();
+  };
+  await loadPending();
   // Рамки одного набора одного размера: ширина и высота в пределах imageSet.frameTolerance от медианных (карточка с
   // иным устройством — другая вещь, её фото в вердикт не идёт).
   const alike = (shots) => {

@@ -101,8 +101,11 @@ async (options) => {
     // (карточки `isCardLike`, не разделы страницы), от двух штук, чья ширина не больше чем в widthRatio раза шире самой
     // узкой в группе. Все ряды сетки, столбик на телефоне и лента с прокруткой — один набор, поэтому вердикт и совет
     // одинаковы на компьютере и телефоне. В набор идут фото с рамками одного размера: ширина и высота рамки в пределах
-    // ±frameTolerance от медианных.
-    imageSet: { widthRatio: 1.2, frameTolerance: 0.1 },
+    // ±frameTolerance от медианных. Фото карточки — не фон и не полоса: не идёт в набор фото, под которым не меньше
+    // maxTextOver площади текстовых строк карточки (текст поверх фото, баннер; значок на фото долю почти не меняет, а у
+    // карточки без текста доля 0), и фото в рамке, вытянутой сильнее maxElongation к 1 (в любую сторону: на полосе
+    // object-cover режет любой снимок по определению, совет «пропорции снимка» дал бы баннер в полэкрана).
+    imageSet: { widthRatio: 1.2, frameTolerance: 0.1, maxTextOver: 0.6, maxElongation: 2 },
     // image-cropped (29.11). Набор карточек (`imageSet`), первая картинка каждой карточки (`firstImage`): object-fit: cover,
     // загружена, не SVG, рамка (содержимое `img`) не меньше minFrame px по обеим сторонам и шириной от minCardShare ширины
     // карточки (аватар — не фото). Видимая доля кадра = min(r, 1/r), r = пропорции рамки / пропорции файла. Находка:
@@ -1016,6 +1019,21 @@ async (options) => {
     );
   };
   const LEAF_TAGS = new Set(['IMG', 'SVG', 'VIDEO', 'CANVAS', 'IFRAME', 'INPUT', 'SELECT', 'TEXTAREA']);
+  // Видимые текстовые узлы карточки (с непустым текстом, не служебные теги), каждый — отрезком Range.
+  const textRanges = (card) => {
+    const ranges = [];
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      const shown =
+        /\S/.test(node.textContent) && !SKIP_TEXT_TAGS.has(parent.tagName) && parent.checkVisibility(VISIBLE_OPTIONS);
+      if (!shown) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      ranges.push(range);
+    }
+    return ranges;
+  };
   // «Листья» карточки: то, что глаз видит как содержимое. Блок с рамкой листом не считается.
   const leafRects = (card) => {
     const rects = [];
@@ -1023,17 +1041,7 @@ async (options) => {
       const leaf = LEAF_TAGS.has(el.tagName.toUpperCase()) || styleOf(el).backgroundImage !== 'none';
       if (leaf && isVisible(el)) rects.push(rectOf(el));
     }
-    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      if (
-        !/\S/.test(node.textContent) ||
-        SKIP_TEXT_TAGS.has(parent.tagName) ||
-        !parent.checkVisibility(VISIBLE_OPTIONS)
-      )
-        continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
+    for (const range of textRanges(card)) {
       const rect = range.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) rects.push(rect);
     }
@@ -1156,6 +1164,22 @@ async (options) => {
     const near = (value, middle) => Math.abs(value - middle) <= middle * RULES.imageSet.frameTolerance;
     return shots.filter((shot) => near(shot.frame.width, width) && near(shot.frame.height, height));
   };
+  // Фото-фон, не фото карточки: почти весь текст карточки (строки по текстовым узлам) лежит поверх картинки. Значок на
+  // фото не в счёт — основной текст товарной карточки под фото; у карточки без текста доля 0.
+  const overMemo = new Map();
+  const textOverPhoto = (shot) => {
+    if (overMemo.has(shot)) return overMemo.get(shot);
+    const image = rectOf(shot.image);
+    const lines = textRanges(shot.card).flatMap((range) => [...range.getClientRects()]);
+    const total = lines.reduce((sum, line) => sum + line.width * line.height, 0);
+    const over = lines.reduce((sum, line) => sum + intersection(line, image), 0);
+    const result = total > 0 && over / total >= RULES.imageSet.maxTextOver;
+    overMemo.set(shot, result);
+    return result;
+  };
+  // Рамка-полоса: вытянута сильнее maxElongation (в любую сторону) — object-cover режет любой снимок по определению.
+  const isBand = (frame) =>
+    Math.max(frame.width / frame.height, frame.height / frame.width) > RULES.imageSet.maxElongation;
   const setShots = (members, fits, rule) =>
     alike(
       members
@@ -1165,7 +1189,9 @@ async (options) => {
             shot !== null &&
             fits.includes(shot.fit) &&
             Math.min(shot.frame.width, shot.frame.height) >= rule.minFrame &&
-            shot.frame.width >= rectOf(shot.card).width * rule.minCardShare,
+            shot.frame.width >= rectOf(shot.card).width * rule.minCardShare &&
+            !isBand(shot.frame) &&
+            !textOverPhoto(shot),
         ),
     );
   const ASPECTS = [

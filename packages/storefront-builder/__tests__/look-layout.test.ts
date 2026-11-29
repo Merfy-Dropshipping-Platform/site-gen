@@ -543,6 +543,19 @@ const imgRow = (
     IMG_ROW_CSS + css,
   );
 
+// Баннеры: широкий снимок как фон, заголовок и подпись поверх него.
+const BANNER_CSS =
+  '.bn{position:relative;display:block;height:380px;overflow:hidden;color:#fff}.bn img{width:100%;height:100%;object-fit:cover}' +
+  '.bn div{position:absolute;left:24px;top:24px}.bn h2{margin:0;font-size:32px}.bn p{margin:8px 0 0}';
+const BANNER_COLUMN = 'display:flex;flex-direction:column;gap:24px;max-width:1280px;margin:0 auto';
+const BANNER_ROW = 'display:flex;gap:24px;max-width:1280px;margin:0 auto;padding:0 16px';
+const banners = (count: number, wrapStyle: string): string =>
+  `<div style="${wrapStyle}">${Array.from(
+    { length: count },
+    () =>
+      `<a class="bn" href="#" style="flex:1"><img src="${FILE_ULTRA}" alt=""><div><h2>Акции недели</h2><p>Скидки до 30 процентов на всё</p></div></a>`,
+  ).join('')}</div>`;
+
 const IMAGE_CASES: Case[] = [
   {
     name: 'image-cropped: плитки 4:5 с горизонтальными снимками 3:2 — видна половина кадра (компьютер)',
@@ -665,6 +678,53 @@ const IMAGE_CASES: Case[] = [
     expected: '!image-cropped',
     html: page(
       `<div><div style="width:100%"><img src="${FILE_WIDE}" alt="" style="width:100%;height:200px;object-fit:cover"></div><div style="width:100%"><img src="${FILE_WIDE}" alt="" style="width:100%;height:520px;object-fit:cover"></div></div>`,
+    ),
+  },
+  // фото карточки, а не фон и не полоса (30.11)
+  ...(['desktop', 'mobile'] as const).map(
+    (device): Case => ({
+      name: `image-cropped: нет — два баннера столбиком, текст лежит поверх фото (${device})`,
+      device,
+      expected: '!image-cropped',
+      html: page(banners(2, BANNER_COLUMN), BANNER_CSS),
+    }),
+  ),
+  {
+    name: 'image-cropped: нет — два баннера в ряд, текст поверх фото',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: page(banners(2, BANNER_ROW), BANNER_CSS),
+  },
+  ...(['desktop', 'mobile'] as const).map(
+    (device): Case => ({
+      name: `image-cropped: нет — блоки «фото + текст» столбиком, рамка-полоса (${device})`,
+      device,
+      expected: '!image-cropped',
+      html: page(
+        `<div style="max-width:1000px;margin:0 auto">${Array.from(
+          { length: 3 },
+          () =>
+            `<div style="margin-bottom:24px"><img src="${FILE_ULTRA}" alt="" style="width:100%;height:${device === 'mobile' ? 150 : 300}px;object-fit:cover"><h3>Заголовок блока</h3><p>Пара строк текста под фото.</p></div>`,
+        ).join('')}</div>`,
+      ),
+    }),
+  ),
+  {
+    name: 'image-cropped: товарные карточки — значок поверх фото, название и цена под ним, фото обрезано',
+    device: 'desktop',
+    expected: 'image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE], { css: '.ic{position:relative}' }).replace(
+      /<h3>Шарфы<\/h3>/g,
+      '<span style="position:absolute;top:8px;left:8px;background:#e11;color:#fff;padding:2px 6px;font-size:12px">−18 %</span><h3>Шарф шерстяной длинное название</h3><p>1 990 ₽</p>',
+    ),
+  },
+  {
+    name: 'image-cropped: галерея без текста, фото обрезаны',
+    device: 'desktop',
+    expected: 'image-cropped',
+    html: page(
+      `<div class="ir">${Array.from({ length: 3 }, () => `<div class="fr"><img src="${FILE_WIDE}" alt=""></div>`).join('')}</div>`,
+      IMG_ROW_CSS,
     ),
   },
   // поля, которых не видно (30.11): студийное фото на белом

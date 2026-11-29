@@ -69,6 +69,41 @@ async (options) => {
     // вместе (от верха первого до низа последнего) занимают больше minTotalScreens высот экрана. Не считаются: формы,
     // ряд, что листается вбок (см. row-orphan); строки аккордеона и списки текста ниже четверти экрана отсеяны порогом.
     stackTall: { minItems: 4, maxItems: 8, sizeTolerance: 0.15, minHeightShare: 0.25, minTotalScreens: 2.5 },
+    // button-plain (29.11). Кнопка (a, button, [role=button], input submit/button) с короткой подписью (1…maxLabel знаков,
+    // без картинок и абзацев внутри), высотой от minHeight до maxHeight px, не inline, с полями слева и справа от
+    // minPadding px — геометрия кнопки есть. Находка, когда вида кнопки нет: заливка не отличается от подложки больше чем
+    // на colorDiff из 255 по каждому каналу; ни у одной стороны нет видимой рамки (ширина > 0, стиль не none, цвет
+    // отличим от подложки по тому же порогу); нет box-shadow и background-image (у неё, её потомков и ::before/::after);
+    // текст не подчёркнут. Подложка — ближайший предок с непрозрачным фоном (нет — белый). Не считаются: nav, header,
+    // footer, role navigation/tablist/menu/tab, summary и элементы с aria-expanded, группа от minGroup одинаковых соседей
+    // (тег и классы: чипы, пункты списка, номера страниц), aria-hidden, кнопка поверх картинки, видео или фона-картинки.
+    // Фон предка с прозрачностью от opaque (из 255) считается непрозрачным.
+    buttonPlain: { minHeight: 36, maxHeight: 80, minPadding: 12, colorDiff: 6, maxLabel: 40, minGroup: 3, opaque: 250 },
+    // card-void (29.11). Ребёнок родителя, у которого от minCards детей-карточек (`isCardLike`), либо его потомок с видимой
+    // рамкой (`hasBox`) от boxShare площади ребёнка (вглубь до maxWrap уровней); высота от minVoid px, у самой карточки
+    // нет фона-картинки; внутри крупная картинка (img, video или элемент с url()-фоном) шириной от minImageShare ширины
+    // карточки. Пустая полоса — самая высокая по вертикали часть карточки (с верхом и низом), где нет ни одного «листа»:
+    // строки текста (по текстовым узлам), img, svg, video, canvas, iframe, поля форм, элементы с background-image; блок с
+    // рамкой листом не считается (растянутый flex-1 пуст). Находка: полоса от minVoid px и от minVoidShare высоты карточки.
+    // Проверяется не больше maxCards карточек на страницу; на родителя — одна находка, с самой большой полосой.
+    cardVoid: {
+      minCards: 2,
+      boxShare: 0.9,
+      maxWrap: 2,
+      minVoid: 200,
+      minVoidShare: 0.3,
+      minImageShare: 0.6,
+      maxCards: 60,
+    },
+    // image-cropped (29.11). Ряды карточек (`rows`), первая картинка каждой карточки (`firstImage`): object-fit: cover,
+    // загружена, не SVG, рамка (содержимое `img`) не меньше minFrame px по обеим сторонам и шириной от minCardShare ширины
+    // карточки (аватар — не фото). Видимая доля кадра = min(r, 1/r), r = пропорции рамки / пропорции файла. Находка:
+    // таких картинок в ряду от minImages, и медиана доли ниже minShare (обрезана у большинства, а не у одной).
+    imageCropped: { minImages: 2, minFrame: 120, minCardShare: 0.5, minShare: 0.65 },
+    // image-fit-mixed (29.11). Те же ряды и картинки, но object-fit: contain или scale-down и рамка от minFrame px (ряд
+    // логотипов — не находка). Заполненная доля рамки = min(r, 1/r). Находка: разброс (max − min) по ряду от minSpread и
+    // наименьшая доля ниже maxMin.
+    imageFitMixed: { minImages: 2, minFrame: 160, minCardShare: 0.5, minSpread: 0.25, maxMin: 0.7 },
   };
 
   const MAX_PER_CODE = 6;
@@ -111,15 +146,16 @@ async (options) => {
     }
     return style;
   };
+  const VISIBLE_OPTIONS = {
+    checkOpacity: true,
+    checkVisibilityCSS: true,
+    opacityProperty: true,
+    visibilityProperty: true,
+  };
   const isVisible = (el) => {
     const rect = rectOf(el);
     if (rect.width <= 0 || rect.height <= 0) return false;
-    return el.checkVisibility({
-      checkOpacity: true,
-      checkVisibilityCSS: true,
-      opacityProperty: true,
-      visibilityProperty: true,
-    });
+    return el.checkVisibility(VISIBLE_OPTIONS);
   };
   const isClip = (value) => value === 'hidden' || value === 'clip';
   const intersection = (a, b) => {
@@ -183,8 +219,7 @@ async (options) => {
     }
     return 1;
   };
-  const hasBox = (el) => {
-    const style = styleOf(el);
+  const styleHasBox = (style) => {
     const border = ['Top', 'Right', 'Bottom', 'Left'].some(
       (side) => parseFloat(style[`border${side}Width`]) > 0 && style[`border${side}Style`] !== 'none',
     );
@@ -192,6 +227,7 @@ async (options) => {
       alphaOf(style.backgroundColor) > 0.02 || style.backgroundImage !== 'none' || border || style.boxShadow !== 'none'
     );
   };
+  const hasBox = (el) => styleHasBox(styleOf(el));
   const insideFixed = (el) => {
     for (let node = el; node !== null && node !== document.body; node = node.parentElement) {
       if (styleOf(node).position === 'fixed') return true;
@@ -263,9 +299,14 @@ async (options) => {
 
   // ---- row-unequal --------------------------------------------------------------------------------------------
 
+  const imageMemo = new Map();
   const firstImage = (card) => {
+    if (imageMemo.has(card)) return imageMemo.get(card);
     const images = card.tagName === 'IMG' ? [card] : [...card.querySelectorAll('img')];
-    return images.find((image) => rectOf(image).width >= RULES.rowUnequal.minImageWidth && isVisible(image)) || null;
+    const found =
+      images.find((image) => rectOf(image).width >= RULES.rowUnequal.minImageWidth && isVisible(image)) || null;
+    imageMemo.set(card, found);
+    return found;
   };
   const isAccordion = (card) => card.tagName === 'DETAILS' || card.querySelector('summary, [aria-expanded]') !== null;
   const spread = (values) => Math.max(...values) - Math.min(...values);
@@ -786,6 +827,365 @@ async (options) => {
       if (parent.children.length >= RULES.stackTall.minItems && isVisible(parent)) checkStackTall(parent);
     }
   }
+
+  // ---- button-plain -------------------------------------------------------------------------------------------
+
+  const WHITE = [255, 255, 255, 255];
+  const pen = (() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    return canvas.getContext('2d', { willReadFrequently: true });
+  })();
+  const colorMemo = new Map();
+  // Любая запись цвета CSS (rgb, oklch, color(srgb …), с «/ alpha») → [r, g, b, a] в 0…255: через холст 1×1, с кэшем по
+  // строке. Непонятный цвет холст не принимает и оставляет прозрачный, поэтому прошлый цвет в ответ не попадает.
+  const rgbaOf = (css) => {
+    let rgba = colorMemo.get(css);
+    if (rgba === undefined) {
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillStyle = 'rgba(0, 0, 0, 0)';
+      pen.fillStyle = css;
+      pen.fillRect(0, 0, 1, 1);
+      rgba = [...pen.getImageData(0, 0, 1, 1).data];
+      colorMemo.set(css, rgba);
+    }
+    return rgba;
+  };
+  const over = ([red, green, blue, alpha], base) => {
+    const k = alpha / 255;
+    return [red * k + base[0] * (1 - k), green * k + base[1] * (1 - k), blue * k + base[2] * (1 - k)];
+  };
+  const colorGap = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+  // Подложка: цвет, что виден под элементом, — слои фона предков от ближайшего непрозрачного (нет — белый) до элемента.
+  const backdropOf = (el) => {
+    const layers = [];
+    for (let node = el.parentElement; node !== null; node = node.parentElement) {
+      const color = rgbaOf(styleOf(node).backgroundColor);
+      if (color[3] > 0) layers.push(color);
+      if (color[3] >= RULES.buttonPlain.opaque) break;
+    }
+    return layers.reduceRight((base, layer) => over(layer, base), WHITE);
+  };
+  const differs = (css, base) => colorGap(over(rgbaOf(css), base), base) > RULES.buttonPlain.colorDiff;
+  const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
+  const hasFrame = (el, base) => {
+    const style = styleOf(el);
+    return SIDES.some(
+      (side) =>
+        parseFloat(style[`border${side}Width`]) > 0 &&
+        !['none', 'hidden'].includes(style[`border${side}Style`]) &&
+        differs(style[`border${side}Color`], base),
+    );
+  };
+  // Тень видна, если у неё есть цвет не прозрачнее порога: Tailwind пишет пустые тени `0 0 #0000` в каждую кнопку.
+  const hasShadow = (style) => {
+    const colors = style.boxShadow.match(/(?:rgba?|color|oklch|oklab|hsla?|lab|lch)\([^)]*\)/g) || [];
+    return style.boxShadow !== 'none' && (colors.length === 0 || colors.some((color) => rgbaOf(color)[3] > 5));
+  };
+  const withKids = (el) => [el, ...[...el.querySelectorAll('*')].slice(0, 12)];
+  const pseudoHasBox = (el) =>
+    ['::before', '::after'].some((name) => {
+      const style = getComputedStyle(el, name);
+      return !['none', 'normal'].includes(style.content) && styleHasBox(style);
+    });
+  // Слои-картинки страницы (img, video, canvas и элементы с фоном-картинкой или градиентом, включая html и body): считаются
+  // один раз и только когда нашлась кнопка без вида, — тогда страница читается целиком.
+  let imageLayers = null;
+  const overImage = (el) => {
+    imageLayers ??= [root, document.body, ...all]
+      .filter((item) => ['IMG', 'VIDEO', 'CANVAS'].includes(item.tagName) || styleOf(item).backgroundImage !== 'none')
+      .filter(isVisible)
+      .map(rectOf);
+    return imageLayers.some((layer) => intersection(layer, rectOf(el)) > 0);
+  };
+
+  const BUTTONS = 'a, button, [role="button"], input[type="submit"], input[type="button"]';
+  const NOT_BUTTONS =
+    'nav, header, footer, summary, [role="navigation"], [role="tablist"], [role="menu"], [role="menubar"], [role="tab"], [role="menuitem"], [aria-expanded]';
+  const BUTTON_CONTENT = 'img, picture, video, canvas, h1, h2, h3, h4, h5, h6, p, ul, ol, form, table';
+  const buttonText = (el) => (el.tagName === 'INPUT' ? el.value : el.innerText || '').replace(/\s+/g, ' ').trim();
+  const kindKey = (el) => `${el.tagName}|${el.className}`;
+  const hasTwins = (el) =>
+    el.parentElement !== null &&
+    [...el.parentElement.children].filter((item) => kindKey(item) === kindKey(el)).length >= RULES.buttonPlain.minGroup;
+
+  // Шаги по возрастанию цены: геометрия кнопки, место, подпись, группа, и только потом цвета и слои.
+  const PLAIN_STEPS = [
+    (el) => {
+      const rule = RULES.buttonPlain;
+      const height = rectOf(el).height;
+      const style = styleOf(el);
+      return (
+        height >= rule.minHeight &&
+        height <= rule.maxHeight &&
+        !['inline', 'contents'].includes(style.display) &&
+        parseFloat(style.paddingLeft) >= rule.minPadding &&
+        parseFloat(style.paddingRight) >= rule.minPadding
+      );
+    },
+    (el) => el.closest(NOT_BUTTONS) === null,
+    (el) => {
+      const length = buttonText(el).length;
+      return length >= 1 && length <= RULES.buttonPlain.maxLabel && el.querySelector(BUTTON_CONTENT) === null;
+    },
+    (el) => isShown(el) && !hiddenForReaders(el),
+    // Чипы, пункты списка, номера страниц: три и больше одинаковых соседей (или такие же обёртки вокруг одной кнопки).
+    (el) => !hasTwins(el) && !(el.parentElement.children.length === 1 && hasTwins(el.parentElement)),
+    (el) => {
+      const base = backdropOf(el);
+      const style = styleOf(el);
+      return (
+        !differs(style.backgroundColor, base) &&
+        !hasFrame(el, base) &&
+        !hasShadow(style) &&
+        style.backgroundImage === 'none' &&
+        !withKids(el).some((item) => styleOf(item).textDecorationLine.includes('underline')) &&
+        !withKids(el).some((item) => item !== el && hasBox(item)) &&
+        !pseudoHasBox(el) &&
+        !overImage(el)
+      );
+    },
+  ];
+  const checkButtonPlain = () => {
+    for (const el of [...document.body.querySelectorAll(BUTTONS)].slice(0, 800)) {
+      if (!PLAIN_STEPS.every((step) => step(el))) continue;
+      const rect = rectOf(el);
+      const style = styleOf(el);
+      const padding = Math.min(parseFloat(style.paddingLeft), parseFloat(style.paddingRight));
+      const swap = el.classList.contains('border-width-button') ? ', заменив border-width-button' : '';
+      report(
+        'button-plain',
+        el,
+        `Кнопка «${cut(buttonText(el), 30)}» ${px(rect.width)}×${px(rect.height)} px с полями ${px(padding)} px выглядит как текст: нет ни заливки, ни рамки, ни тени · ` +
+          `дайте ей вид кнопки: заливкой (bg-secondary text-secondary-foreground — второстепенная, bg-primary text-primary-foreground — главная) или рамкой (border border-foreground${swap}); ` +
+          'если это просто ссылка — уберите поля (px-0) и подчеркните (underline)',
+        [rect],
+        [el],
+        rect.width * rect.height,
+      );
+    }
+  };
+  checkButtonPlain();
+
+  // ---- card-void ----------------------------------------------------------------------------------------------
+
+  const areaOf = (el) => rectOf(el).width * rectOf(el).height;
+  const hasUrlImage = (style) => style.backgroundImage.includes('url(');
+  // Карточка с рамкой: сам ребёнок или его потомок (вглубь не больше maxWrap уровней), занимающий почти всю его площадь.
+  const boxedCard = (el, depth = 0) => {
+    const rule = RULES.cardVoid;
+    if (hasBox(el)) return el;
+    const wrap =
+      depth < rule.maxWrap
+        ? [...el.children].find((child) => isBlockChild(child) && areaOf(child) >= areaOf(el) * rule.boxShare)
+        : undefined;
+    return wrap === undefined ? null : boxedCard(wrap, depth + 1);
+  };
+  const hasBigImage = (card) => {
+    const minWidth = rectOf(card).width * RULES.cardVoid.minImageShare;
+    const wide = (el) => rectOf(el).width >= minWidth && isVisible(el);
+    return (
+      [...card.querySelectorAll('img, video')].some(wide) ||
+      [...card.querySelectorAll('*')].some((el) => hasUrlImage(styleOf(el)) && wide(el))
+    );
+  };
+  const LEAF_TAGS = new Set(['IMG', 'SVG', 'VIDEO', 'CANVAS', 'IFRAME', 'INPUT', 'SELECT', 'TEXTAREA']);
+  // «Листья» карточки: то, что глаз видит как содержимое. Блок с рамкой листом не считается.
+  const leafRects = (card) => {
+    const rects = [];
+    for (const el of card.querySelectorAll('*')) {
+      const leaf = LEAF_TAGS.has(el.tagName.toUpperCase()) || styleOf(el).backgroundImage !== 'none';
+      if (leaf && isVisible(el)) rects.push(rectOf(el));
+    }
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (
+        !/\S/.test(node.textContent) ||
+        SKIP_TEXT_TAGS.has(parent.tagName) ||
+        !parent.checkVisibility(VISIBLE_OPTIONS)
+      )
+        continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) rects.push(rect);
+    }
+    return rects;
+  };
+  // Самая высокая часть [top, bottom], не покрытая ни одним из прямоугольников (по вертикали, на всю ширину).
+  const widestGap = (rects, top, bottom) => {
+    const spans = rects
+      .map((rect) => [Math.max(rect.top, top), Math.min(rect.bottom, bottom)])
+      .filter(([from, to]) => to > from)
+      .sort((a, b) => a[0] - b[0]);
+    let edge = top;
+    let best = 0;
+    for (const [from, to] of spans) {
+      best = Math.max(best, from - edge);
+      edge = Math.max(edge, to);
+    }
+    return Math.max(best, bottom - edge);
+  };
+  const PAGE_PARTS = '[data-section], section, main, header, footer';
+  const cardVoidOf = (kid) => {
+    const rule = RULES.cardVoid;
+    const card = kid.matches(PAGE_PARTS) ? null : boxedCard(kid);
+    const fits =
+      card !== null &&
+      rectOf(card).height >= rule.minVoid &&
+      !hasUrlImage(styleOf(card)) &&
+      isShown(card) &&
+      hasBigImage(card);
+    if (!fits) return null;
+    const gap = widestGap(leafRects(card), rectOf(card).top, rectOf(card).bottom);
+    return gap >= rule.minVoid && gap >= rectOf(card).height * rule.minVoidShare ? { card, gap } : null;
+  };
+  const checkCardVoid = () => {
+    const rule = RULES.cardVoid;
+    let examined = 0;
+    for (const parent of all) {
+      if (examined >= rule.maxCards || parent.children.length < rule.minCards) continue;
+      const kids = [...parent.children].filter(isCardLike);
+      if (kids.length < rule.minCards) continue;
+      const tall = kids.filter((kid) => rectOf(kid).height >= rule.minVoid);
+      examined += tall.length;
+      const worst = tall
+        .map(cardVoidOf)
+        .filter((item) => item !== null)
+        .sort((a, b) => b.gap - a.gap)[0];
+      if (worst === undefined) continue;
+      const rect = rectOf(worst.card);
+      report(
+        'card-void',
+        worst.card,
+        `В карточке ${px(rect.width)}×${px(rect.height)} px пустое поле высотой ${px(worst.gap)} px (${px((worst.gap / rect.height) * 100)} % её высоты): карточку растянули по соседям, а фото осталось прежнего размера · ` +
+          'пусть фото заполняет карточку (обёртке фото flex-1 min-h-0 вместо пропорций, блоку текста — без flex-1, shrink-0; img — size-full object-cover) и сделай крупную карточку шире соседей (например md:col-span-6 рядом с md:col-span-3), ' +
+          'либо убери растяжение (row-span, h-full) — высота по содержимому',
+        [rect],
+        [worst.card],
+        worst.gap,
+      );
+    }
+  };
+  checkCardVoid();
+
+  // ---- image-cropped и image-fit-mixed ------------------------------------------------------------------------
+
+  const isRaster = (image) =>
+    image.complete &&
+    image.naturalWidth > 0 &&
+    image.naturalHeight > 0 &&
+    !/\.svg(\?|#|$)/i.test(image.currentSrc) &&
+    !image.currentSrc.startsWith('data:image/svg');
+  const contentBox = (image) => {
+    const style = styleOf(image);
+    return {
+      width: image.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      height: image.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+    };
+  };
+  const shotMemo = new Map();
+  // Первая картинка карточки с рамкой и долей кадра: min(r, 1/r), r — пропорции рамки к пропорциям файла.
+  const shotOf = (card) => {
+    if (shotMemo.has(card)) return shotMemo.get(card);
+    const image = firstImage(card);
+    const usable = image !== null && isRaster(image) && isShown(image);
+    const frame = usable ? contentBox(image) : null;
+    const natural = usable ? image.naturalWidth / image.naturalHeight : 0;
+    const ratio = usable && frame.height > 0 ? frame.width / frame.height / natural : 0;
+    const shot =
+      usable && ratio > 0
+        ? { image, card, frame, natural, fit: styleOf(image).objectFit, share: Math.min(ratio, 1 / ratio) }
+        : null;
+    shotMemo.set(card, shot);
+    return shot;
+  };
+  const rowShots = (members, fits, rule) =>
+    members
+      .map(shotOf)
+      .filter(
+        (shot) =>
+          shot !== null &&
+          fits.includes(shot.fit) &&
+          Math.min(shot.frame.width, shot.frame.height) >= rule.minFrame &&
+          shot.frame.width >= rectOf(shot.card).width * rule.minCardShare,
+      );
+  const ASPECTS = [
+    [1, 1],
+    [4, 3],
+    [3, 2],
+    [16, 9],
+    [3, 4],
+    [4, 5],
+    [2, 3],
+  ];
+  const aspectClass = (value) => {
+    const [width, height] = ASPECTS.reduce((best, pair) =>
+      Math.abs(Math.log(pair[0] / pair[1] / value)) < Math.abs(Math.log(best[0] / best[1] / value)) ? pair : best,
+    );
+    return width === height ? 'aspect-square' : `aspect-[${width}/${height}]`;
+  };
+  const percent = (share) => `${px(share * 100)} %`;
+  const frameName = (shots) =>
+    `${px(median(shots.map((shot) => shot.frame.width)))}×${px(median(shots.map((shot) => shot.frame.height)))} px`;
+  const worstPerParent = (items) => {
+    const best = new Map();
+    for (const item of items) {
+      if (!(best.get(item.parent)?.score >= item.score)) best.set(item.parent, item);
+    }
+    return [...best.values()];
+  };
+  // Пропорции рамки по медианным пропорциям файлов ряда.
+  const frameAspect = (shots) => aspectClass(median(shots.map((shot) => shot.natural)));
+
+  const croppedRow = ({ parent, members }) => {
+    const rule = RULES.imageCropped;
+    const shots = rowShots(members, ['cover'], rule);
+    const share = shots.length >= rule.minImages ? median(shots.map((shot) => shot.share)) : 1;
+    return share < rule.minShare ? { parent, members, shots, share, score: 1 - share } : null;
+  };
+  const checkImageCropped = () => {
+    for (const { members, shots, share, score } of worstPerParent(
+      rows.map(croppedRow).filter((item) => item !== null),
+    )) {
+      report(
+        'image-cropped',
+        members[0],
+        `Фото в ${shots.length} карточках ряда обрезаны рамкой ${frameName(shots)}: видно около ${percent(share)} кадра (object-cover) · дай рамке пропорции снимков: ${frameAspect(shots)} w-full, img — size-full object-cover`,
+        shots.map((shot) => rectOf(shot.image)),
+        shots.map((shot) => shot.image),
+        score,
+      );
+    }
+  };
+  checkImageCropped();
+
+  const mixedRow = ({ parent, members }) => {
+    const rule = RULES.imageFitMixed;
+    const shots = rowShots(members, ['contain', 'scale-down'], rule);
+    const shares = shots.map((shot) => shot.share);
+    const wide =
+      shots.length >= rule.minImages && spread(shares) >= rule.minSpread && Math.min(...shares) < rule.maxMin;
+    return wide ? { parent, members, shots, shares, score: spread(shares) } : null;
+  };
+  const checkImageFitMixed = () => {
+    for (const { members, shots, shares, score } of worstPerParent(
+      rows.map(mixedRow).filter((item) => item !== null),
+    )) {
+      report(
+        'image-fit-mixed',
+        members[0],
+        `Фото в ${shots.length} карточках ряда вписаны в рамки ${frameName(shots)} по-разному: занимают от ${percent(Math.min(...shares))} до ${percent(Math.max(...shares))} рамки (object-contain) · ` +
+          `заполни рамку одинаково: img — size-full object-cover, рамке — ${frameAspect(shots)} w-full (пропорции большинства снимков)`,
+        shots.map((shot) => rectOf(shot.image)),
+        shots.map((shot) => shot.image),
+        score,
+      );
+    }
+  };
+  checkImageFitMixed();
 
   // ---- итог ---------------------------------------------------------------------------------------------------
 

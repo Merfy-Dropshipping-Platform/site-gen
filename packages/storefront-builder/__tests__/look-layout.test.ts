@@ -285,6 +285,354 @@ const STACK_CASES: Case[] = [
   },
 ];
 
+// ---- button-plain (29.11): геометрия кнопки без вида кнопки ----
+
+const BTN_CSS =
+  '.wrap{padding:24px 16px;background:#fff}.btn{display:inline-flex;height:44px;align-items:center;justify-content:center;padding:0 24px;border:0;background:transparent;color:#111;font:inherit;text-decoration:none}' +
+  '.border-width-button{border-width:0}.row3{display:flex;gap:8px}';
+const btnPage = (inner: string, css = '', wrapStyle = ''): string =>
+  page(
+    `<merfy-section data-section="cta" data-section-id="cta-1"><div class="wrap" style="${wrapStyle}">${inner}</div></merfy-section>`,
+    BTN_CSS + css,
+  );
+// Реальный случай: рамка кнопки в теме 0, фон равен фону страницы.
+const PLAIN_BUTTON = '<a class="btn border-width-button" href="#">Показать ещё</a>';
+const plainNo = (name: string, inner: string, css = '', wrapStyle = ''): Case => ({
+  name: `button-plain: нет — ${name}`,
+  expected: '!button-plain',
+  html: btnPage(inner, css, wrapStyle),
+});
+const NAV_WRAPPERS: Array<[string, string, string]> = [
+  ['nav', '<nav>', '</nav>'],
+  ['header', '<header>', '</header>'],
+  ['footer', '<footer>', '</footer>'],
+  ['role=navigation', '<div role="navigation">', '</div>'],
+  ['role=tablist', '<div role="tablist">', '</div>'],
+  ['role=menu', '<div role="menu">', '</div>'],
+];
+
+const PLAIN_CASES: Case[] = [
+  {
+    name: 'button-plain: ссылка с геометрией кнопки, рамка 0, фон равен фону страницы («Показать ещё»), телефон',
+    expected: 'button-plain',
+    html: btnPage(PLAIN_BUTTON),
+  },
+  {
+    name: 'button-plain: то же на компьютере',
+    device: 'desktop',
+    expected: 'button-plain',
+    html: btnPage(PLAIN_BUTTON),
+  },
+  {
+    name: 'button-plain: <button> с фоном oklch, равным белой странице',
+    expected: 'button-plain',
+    html: btnPage('<button type="button" class="btn" style="background:oklch(1 0 0)">Ещё</button>'),
+  },
+  {
+    name: 'button-plain: фон отличается от страницы на 5 из 255 — заливки глазом нет',
+    expected: 'button-plain',
+    html: btnPage('<a class="btn" href="#" style="background:#fafafa">Показать ещё</a>'),
+  },
+  {
+    name: 'button-plain: на тёмной плоскости без заливки и рамки',
+    expected: 'button-plain',
+    html: btnPage('<a class="btn" href="#" style="color:#fff">Показать ещё</a>', '', 'background:#222'),
+  },
+  {
+    name: 'button-plain: две одинаковые кнопки рядом (группа начинается с трёх)',
+    expected: 'button-plain',
+    html: btnPage(`<div class="row3">${repeat(2, '<a class="btn" href="#">Показать ещё</a>')}</div>`),
+  },
+  plainNo(
+    'второстепенная кнопка: заливка — смесь 6 % цвета текста в фон (токен secondary)',
+    '<a class="btn" href="#" style="background:color-mix(in srgb,#111 6%,#fff)">Подробнее</a>',
+  ),
+  plainNo(
+    'заливка с прозрачностью поверх фона страницы',
+    '<a class="btn" href="#" style="background:rgb(0 0 0/0.06)">Подробнее</a>',
+  ),
+  plainNo('рамка 1 px', '<a class="btn" href="#" style="border:1px solid #111">Подробнее</a>'),
+  plainNo('рамка 1 px цветом oklch', '<a class="btn" href="#" style="border:1px solid oklch(0.3 0 0)">Подробнее</a>'),
+  plainNo(
+    'текстовая ссылка без полей, даже высотой 44 px',
+    '<a class="btn" href="#" style="padding:0">Смотреть все →</a>',
+  ),
+  plainNo('поля меньше 12 px', '<a class="btn" href="#" style="padding:0 8px">Подробнее</a>'),
+  plainNo('высота меньше 36 px', '<a class="btn" href="#" style="height:32px">Подробнее</a>'),
+  ...NAV_WRAPPERS.map(([name, open, close]) =>
+    plainNo(`ссылка внутри ${name}`, `${open}<a class="btn" href="#">Каталог</a>${close}`),
+  ),
+  plainNo('role=tab', '<button type="button" role="tab" class="btn">Описание</button>'),
+  plainNo('aria-expanded', '<button type="button" class="btn" aria-expanded="false">Подробнее</button>'),
+  plainNo('summary', '<details><summary role="button" class="btn">Вопрос</summary></details>'),
+  plainNo(
+    'кнопка только со значком',
+    '<button type="button" class="btn" aria-label="Закрыть"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 2l12 12M14 2L2 14" stroke="#111"/></svg></button>',
+  ),
+  plainNo(
+    'три одинаковых соседа (чипы, номера страниц)',
+    `<div class="row3">${repeat(3, '<a class="btn" href="#">Шарфы</a>')}</div>`,
+  ),
+  plainNo(
+    'три одинаковых пункта списка в обёртках',
+    `<ul>${repeat(3, '<li><a class="btn" href="#">Шарфы</a></li>')}</ul>`,
+  ),
+  plainNo('подчёркнутая ссылка', '<a class="btn" href="#" style="text-decoration:underline">Подробнее</a>'),
+  plainNo(
+    'подчёркнут вложенный текст',
+    '<a class="btn" href="#"><span style="text-decoration:underline">Подробнее</span></a>',
+  ),
+  plainNo('тень', '<a class="btn" href="#" style="box-shadow:0 1px 3px rgba(0,0,0,.4)">Подробнее</a>'),
+  plainNo('фон-градиент', '<a class="btn" href="#" style="background-image:linear-gradient(#eee,#ddd)">Подробнее</a>'),
+  plainNo(
+    'заливка у вложенного элемента',
+    '<a class="btn" href="#"><span style="background:#ddd;padding:4px 8px">Подробнее</span></a>',
+  ),
+  plainNo(
+    'заливка псевдоэлементом',
+    '<a class="btn pf" href="#" style="position:relative;isolation:isolate">Подробнее</a>',
+    '.pf::before{content:"";position:absolute;inset:0;background:#ddd;z-index:-1}',
+  ),
+  plainNo(
+    'прозрачный фон с видимой рамкой поверх фото',
+    `<img src="${IMG_A}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"><a class="btn" href="#" style="position:relative;border:1px solid #fff;color:#fff">Подробнее</a>`,
+    '',
+    'position:relative;height:200px',
+  ),
+  plainNo(
+    'без рамки поверх фото (сомнительно: подложка — картинка)',
+    `<img src="${IMG_A}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"><a class="btn" href="#" style="position:relative;color:#fff">Подробнее</a>`,
+    '',
+    'position:relative;height:200px',
+  ),
+  plainNo(
+    'прозрачный фон с видимой рамкой поверх цветной плоскости',
+    '<a class="btn" href="#" style="border:1px solid #fff;color:#fff">Подробнее</a>',
+    '',
+    'background:#2a7a4b',
+  ),
+  plainNo(
+    'ссылка-карточка с картинкой внутри',
+    `<a class="btn" href="#" style="height:auto;flex-direction:column;padding:16px"><img src="${IMG_A}" alt="" style="width:100px"><span>Шарф</span></a>`,
+  ),
+  plainNo('aria-hidden', '<a class="btn" href="#" aria-hidden="true" tabindex="-1">Показать ещё</a>'),
+];
+
+// ---- card-void (29.11): плитка растянута по соседям, а фото осталось прежнего размера ----
+
+const VOID_CSS =
+  '.g12{display:grid;grid-template-columns:1fr;gap:16px;padding:0 16px;max-width:1200px;margin:0 auto}' +
+  '@media(min-width:768px){.g12{grid-template-columns:repeat(12,1fr)}.s6{grid-column:span 6}.s3{grid-column:span 3}.r2{grid-row:span 2}}' +
+  '@media(max-width:767px){.g12.m2{grid-template-columns:repeat(2,1fr);gap:16px}.m2 .r2{grid-row:span 2}}' +
+  '.vt{display:flex;width:100%;flex-direction:column;overflow:hidden;border:1px solid #888;background:#eee;border-radius:8px;color:#111;text-decoration:none}' +
+  '.ph{width:100%;aspect-ratio:4/5}.ph img{width:100%;height:100%;object-fit:cover}.ph.fill{flex:1;min-height:0;aspect-ratio:auto}.ph.fill~.tx{flex:none}' +
+  '.tx{display:flex;flex:1;flex-direction:column;border-top:1px solid #888;padding:16px}.tx h3{margin:0;font-size:18px}.tx span{margin-top:auto}';
+const vTile = (cls: string, photoCls = 'ph', title = 'Шарфы'): string =>
+  `<a class="vt ${cls}" href="#"><div class="${photoCls}"><img src="${IMG_A}" alt=""></div><div class="tx"><h3>${title}</h3><span>12 товаров</span></div></a>`;
+const voidPage = (inner: string, gridClass = 'g12', css = ''): string =>
+  page(
+    `<merfy-section data-section="collections" data-section-id="collections-1"><div class="${gridClass}">${inner}</div></merfy-section>`,
+    VOID_CSS + css,
+  );
+const LONG = 'Очень длинное название коллекции, которое переносится на несколько строк и тянет карточку вниз. '.repeat(
+  3,
+);
+
+const VOID_CASES: Case[] = [
+  {
+    name: 'card-void: плитка на две строки сетки (row-span-2) с фото обычного размера — пустое поле между заголовком и счётчиком',
+    device: 'desktop',
+    expected: 'card-void',
+    html: voidPage(vTile('s6 r2') + vTile('s6') + vTile('s6')),
+  },
+  {
+    name: 'card-void: то же на телефоне — две колонки, плитка на два ряда',
+    expected: 'card-void',
+    html: voidPage(vTile('r2') + vTile('') + vTile(''), 'g12 m2'),
+  },
+  {
+    name: 'card-void: нет — тот же код на телефоне в одну колонку (плитки не растянуты)',
+    expected: '!card-void',
+    html: voidPage(vTile('s6 r2') + vTile('s6') + vTile('s6')),
+  },
+  {
+    name: 'card-void: нет — ряд карточек одной высоты, низ на mt-auto, пустоты до 200 px (названия разной длины)',
+    device: 'desktop',
+    expected: '!card-void',
+    html: voidPage(
+      vTile('s3', 'ph', 'Шарфы') +
+        vTile('s3', 'ph', LONG.slice(0, 60)) +
+        vTile('s3', 'ph', LONG.slice(0, 110)) +
+        vTile('s3'),
+    ),
+  },
+  {
+    name: 'card-void: нет — плакат: цветная плоскость с крупным словом без картинки на два ряда',
+    device: 'desktop',
+    expected: '!card-void',
+    html: voidPage(
+      '<a class="vt s6 r2" href="#" style="background:#222;color:#fff"><div class="tx" style="border:0"><h3 style="font-size:96px">SALE</h3><span>скидки</span></div></a>' +
+        vTile('s6') +
+        vTile('s6'),
+    ),
+  },
+  {
+    name: 'card-void: нет — первый экран в две колонки: фото на всю колонку и текст рядом',
+    device: 'desktop',
+    expected: '!card-void',
+    html: page(
+      `<div style="display:grid;grid-template-columns:1fr 1fr;min-height:700px"><div class="vt" style="border-radius:0"><img src="${IMG_A}" alt="" style="width:100%;height:100%;object-fit:cover"></div><div class="vt" style="padding:24px;border-radius:0"><h3>Заголовок</h3><p>Текст рядом с фото</p></div></div>`,
+      VOID_CSS,
+    ),
+  },
+  {
+    name: 'card-void: нет — фото заполняет растянутую плитку целиком',
+    device: 'desktop',
+    expected: '!card-void',
+    html: voidPage(vTile('s6 r2', 'ph fill') + vTile('s6') + vTile('s6')),
+  },
+  {
+    name: 'card-void: нет — отзывы: короткий с маленьким аватаром рядом с длинным',
+    device: 'desktop',
+    expected: '!card-void',
+    html: voidPage(
+      `<div class="vt s6" style="padding:16px"><p>${LONG}</p></div><div class="vt s6" style="padding:16px"><img src="${IMG_A}" alt="" style="width:48px;height:48px;border-radius:50%"><p>Отлично</p></div>`,
+    ),
+  },
+];
+
+// ---- image-cropped и image-fit-mixed (29.11): фото в рядах карточек ----
+
+const IMG_ROW_CSS =
+  '.ir{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:0 16px;max-width:1200px;margin:0 auto}' +
+  '@media(min-width:768px){.ir{grid-template-columns:repeat(3,1fr);gap:16px}}' +
+  '.ic{display:block;color:#111;text-decoration:none}.ic h3{margin:8px 0;font-size:16px}' +
+  '.fr{width:100%;aspect-ratio:4/5;overflow:hidden}.fr img{width:100%;height:100%;object-fit:cover}.fr.ct img{object-fit:contain}' +
+  '.bx{background:#eee;border-radius:8px;padding:16px}' +
+  '.av{width:120px;height:120px;border-radius:50%;overflow:hidden}.av img{width:100%;height:100%;object-fit:cover}';
+const FILE_WIDE = png(60, 40);
+const FILE_TALL = png(40, 60);
+const FILE_ULTRA = png(160, 90);
+const FILE_BROKEN = 'data:image/png;base64,AAAA';
+interface ImgRowOptions {
+  frame?: string;
+  boxed?: boolean;
+  css?: string;
+  frameStyle?: string;
+}
+const imgRow = (
+  files: string[],
+  { frame = 'fr', boxed = false, css = '', frameStyle = '' }: ImgRowOptions = {},
+): string =>
+  page(
+    `<merfy-section data-section="collections-grid" data-section-id="grid-1"><div class="ir">${files
+      .map((src) => {
+        const inner = `<div class="${frame}" style="${frameStyle}"><img src="${src}" alt=""></div>`;
+        return `<a class="ic" href="#">${boxed ? `<div class="bx">${inner}</div>` : inner}<h3>Шарфы</h3></a>`;
+      })
+      .join('')}</div></merfy-section>`,
+    IMG_ROW_CSS + css,
+  );
+
+const IMAGE_CASES: Case[] = [
+  {
+    name: 'image-cropped: плитки 4:5 с горизонтальными снимками 3:2 — видна половина кадра (компьютер)',
+    device: 'desktop',
+    expected: 'image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE]),
+  },
+  {
+    name: 'image-cropped: то же на телефоне в две колонки',
+    expected: 'image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE, FILE_WIDE]),
+  },
+  {
+    name: 'image-cropped: высокие снимки в горизонтальной рамке',
+    device: 'desktop',
+    expected: 'image-cropped',
+    html: imgRow([FILE_TALL, FILE_TALL, FILE_TALL], { frameStyle: 'aspect-ratio:3/2' }),
+  },
+  {
+    name: 'image-cropped: нет — одиночное фото с любой обрезкой',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([FILE_WIDE]),
+  },
+  {
+    name: 'image-cropped: нет — карточки 4:5 с квадратными снимками (видно 80 %)',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([IMG_A, IMG_A, IMG_A]),
+  },
+  {
+    name: 'image-cropped: нет — object-contain',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE], { frame: 'fr ct' }),
+  },
+  {
+    name: 'image-cropped: нет — снимки не загружены',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([FILE_BROKEN, FILE_BROKEN, FILE_BROKEN]),
+  },
+  {
+    name: 'image-cropped: нет — сильно обрезан один снимок из четырёх',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([IMG_A, IMG_A, IMG_A, FILE_ULTRA], { css: '.ir{grid-template-columns:repeat(4,1fr)}' }),
+  },
+  {
+    name: 'image-cropped: нет — рамка меньше 120 px',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE], { css: '.ir{display:flex}.ic{width:100px}' }),
+  },
+  {
+    name: 'image-cropped: нет — круглый аватар в широкой карточке',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: imgRow([FILE_ULTRA, FILE_ULTRA, FILE_ULTRA], { frame: 'av' }),
+  },
+  {
+    name: 'image-fit-mixed: лента карточек, снимки разных пропорций в серой рамке 4:5 с object-contain (компьютер)',
+    device: 'desktop',
+    expected: 'image-fit-mixed',
+    html: imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA], { frame: 'fr ct', boxed: true }),
+  },
+  {
+    name: 'image-fit-mixed: то же на телефоне (рамка от 160 px)',
+    expected: 'image-fit-mixed',
+    html: imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA, FILE_TALL], {
+      frame: 'fr ct',
+      boxed: true,
+      css: '.bx{padding:4px}',
+    }),
+  },
+  {
+    name: 'image-fit-mixed: нет — все снимки одних пропорций с одинаковыми полями',
+    device: 'desktop',
+    expected: '!image-fit-mixed',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE], { frame: 'fr ct', boxed: true }),
+  },
+  {
+    name: 'image-fit-mixed: нет — ряд с object-cover',
+    device: 'desktop',
+    expected: '!image-fit-mixed',
+    html: imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA], { boxed: true }),
+  },
+  {
+    name: 'image-fit-mixed: нет — маленькие рамки (ряд логотипов)',
+    device: 'desktop',
+    expected: '!image-fit-mixed',
+    html: imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA], {
+      frame: 'fr ct',
+      boxed: true,
+      css: '.ir{display:flex}.ic{width:120px}.bx{padding:8px}',
+    }),
+  },
+];
+
 const CASES: Case[] = [
   // ---- row-unequal ----
   {
@@ -313,7 +661,7 @@ const CASES: Case[] = [
       `<div class="row">${[1, 2]
         .map(
           (n) =>
-            `<div class="card"><img src="${wideImg}" style="width:100%;aspect-ratio:4/5;object-fit:cover"><p>${'Шарф '.repeat(n)}</p></div>`,
+            `<div class="card"><img src="${IMG_A}" style="width:100%;aspect-ratio:4/5;object-fit:cover"><p>${'Шарф '.repeat(n)}</p></div>`,
         )
         .join('')}</div>`,
       CARDS_CSS,
@@ -538,6 +886,9 @@ const CASES: Case[] = [
   },
   ...ORPHAN_CASES,
   ...STACK_CASES,
+  ...PLAIN_CASES,
+  ...VOID_CASES,
+  ...IMAGE_CASES,
 ];
 
 describe.skipIf(!hasChromium)('проверки вёрстки · настоящий Chromium', () => {
@@ -582,6 +933,34 @@ describe.skipIf(!hasChromium)('проверки вёрстки · настоящ
       'tiles-1',
       /5 одинаковых блоков стоят столбиком и занимают [\d,]+ экрана.* · .*grid-cols-2.*carousel/,
     ],
+    [
+      'button-plain',
+      'mobile',
+      btnPage(PLAIN_BUTTON),
+      'cta-1',
+      /Кнопка «Показать ещё» \d+×44 px с полями 24 px выглядит как текст.* · .*bg-secondary text-secondary-foreground.*bg-primary text-primary-foreground.*border border-foreground, заменив border-width-button.*px-0.*underline/,
+    ],
+    [
+      'card-void',
+      'desktop',
+      voidPage(vTile('s6 r2') + vTile('s6') + vTile('s6')),
+      'collections-1',
+      /пустое поле высотой \d+ px \(\d+ % её высоты\).* · .*flex-1 min-h-0.*shrink-0.*size-full object-cover.*md:col-span-6 рядом с md:col-span-3.*row-span, h-full/,
+    ],
+    [
+      'image-cropped',
+      'desktop',
+      imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE]),
+      'grid-1',
+      /Фото в 3 карточках ряда обрезаны рамкой 3\d\d×4\d\d px: видно около 53 % кадра.* · .*aspect-\[3\/2\] w-full, img — size-full object-cover/,
+    ],
+    [
+      'image-fit-mixed',
+      'desktop',
+      imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA], { frame: 'fr ct', boxed: true }),
+      'grid-1',
+      /Фото в 3 карточках ряда вписаны в рамки \d+×\d+ px по-разному: занимают от 45 % до 83 % рамки.* · .*size-full object-cover, рамке — aspect-\[3\/2\] w-full/,
+    ],
   ];
   it.each(TEXT_CASES)(
     '%s: находка называет секцию и несёт «что не так · как починить»',
@@ -598,6 +977,36 @@ describe.skipIf(!hasChromium)('проверки вёрстки · настоящ
     },
     60_000,
   );
+
+  it('card-void: раскладка по совету (крупная плитка шире соседей, фото заполняет её высоту) не даёт ни card-void, ни row-unequal', async () => {
+    const fixed = voidPage(vTile('s6 r2', 'ph fill') + repeat(4, vTile('s3')));
+    const codes = await codesOn(fixed, 'desktop');
+    expect(codes).not.toContain('card-void');
+    expect(codes).not.toContain('row-unequal');
+  }, 60_000);
+
+  it('image-cropped и image-fit-mixed: рамка с пропорциями из совета и object-cover не даёт ни одной из них', async () => {
+    const files = [FILE_WIDE, FILE_TALL, FILE_ULTRA];
+    const asked = async (html: string, code: string): Promise<string> => {
+      const rendered = await renderer.open({ html, devices: ['desktop'] });
+      try {
+        const found = (await rendered.sessions[0]?.layout()) ?? [];
+        return found.find((finding) => finding.code === code)?.text ?? '';
+      } finally {
+        await rendered.close();
+      }
+    };
+    const cropped = await asked(imgRow([FILE_WIDE, FILE_WIDE, FILE_TALL]), 'image-cropped');
+    const mixed = await asked(imgRow(files, { frame: 'fr ct', boxed: true }), 'image-fit-mixed');
+    for (const text of [cropped, mixed]) {
+      const [, width, height] = /aspect-\[(\d+)\/(\d+)\]/.exec(text) ?? [];
+      expect(width).toBeDefined();
+      const fixed = imgRow(files, { boxed: true, frameStyle: `aspect-ratio:${width}/${height}` });
+      const codes = await codesOn(fixed, 'desktop');
+      expect(codes).not.toContain('image-cropped');
+      expect(codes).not.toContain('image-fit-mixed');
+    }
+  }, 60_000);
 
   it('вырезка — JPEG именно того места, куда указывает находка (картинка ниже первого экрана)', async () => {
     const green = png(80, 40, [0, 160, 0]);

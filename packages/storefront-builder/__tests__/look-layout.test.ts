@@ -514,6 +514,15 @@ const FILE_WIDE = png(60, 40);
 const FILE_TALL = png(40, 60);
 const FILE_ULTRA = png(160, 90);
 const FILE_BROKEN = 'data:image/png;base64,AAAA';
+// Те же пропорции, но края снимка белые (студийное фото на белом) или тёмные (фон съёмки).
+const WHITE: [number, number, number] = [255, 255, 255];
+const DARK: [number, number, number] = [40, 40, 40];
+const WHITE_WIDE = png(60, 40, WHITE);
+const WHITE_TALL = png(40, 60, WHITE);
+const WHITE_ULTRA = png(160, 90, WHITE);
+const DARK_WIDE = png(60, 40, DARK);
+const DARK_TALL = png(40, 60, DARK);
+const DARK_ULTRA = png(160, 90, DARK);
 interface ImgRowOptions {
   frame?: string;
   boxed?: boolean;
@@ -630,6 +639,72 @@ const IMAGE_CASES: Case[] = [
       boxed: true,
       css: '.ir{display:flex}.ic{width:120px}.bx{padding:8px}',
     }),
+  },
+  // набор, а не ряд (30.11)
+  {
+    name: 'image-cropped: нет — на телефоне два широких фото в последнем ряду, у остальных шести кадр цел (медиана набора)',
+    expected: '!image-cropped',
+    html: imgRow([IMG_A, IMG_A, IMG_A, IMG_A, IMG_A, IMG_A, FILE_WIDE, FILE_WIDE]),
+  },
+  {
+    name: 'image-cropped: карточки столбиком на телефоне — набор из одной колонки',
+    expected: 'image-cropped',
+    html: imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE, FILE_WIDE], { css: '.ir{grid-template-columns:1fr}' }),
+  },
+  {
+    name: 'image-cropped: лента, где окно карусели (overflow hidden) срезало все слайды, кроме первого, — слайды за краем считаются',
+    expected: 'image-cropped',
+    html: imgRow(
+      Array.from({ length: 8 }, () => FILE_WIDE),
+      { css: '.ir{display:flex;overflow:hidden}.ic{flex:0 0 200px}' },
+    ),
+  },
+  {
+    name: 'image-cropped: нет — стопка разных блоков на всю ширину (рамки разного размера) не набор карточек',
+    device: 'desktop',
+    expected: '!image-cropped',
+    html: page(
+      `<div><div style="width:100%"><img src="${FILE_WIDE}" alt="" style="width:100%;height:200px;object-fit:cover"></div><div style="width:100%"><img src="${FILE_WIDE}" alt="" style="width:100%;height:520px;object-fit:cover"></div></div>`,
+    ),
+  },
+  // поля, которых не видно (30.11): студийное фото на белом
+  {
+    name: 'image-fit-mixed: нет — белые снимки разных пропорций на белой плашке (полей не видно)',
+    device: 'desktop',
+    expected: '!image-fit-mixed',
+    html: imgRow([WHITE_WIDE, WHITE_TALL, WHITE_ULTRA], { frame: 'fr ct', boxed: true, css: '.bx{background:#fff}' }),
+  },
+  {
+    name: 'image-fit-mixed: нет — белые снимки на светлой плашке с mix-blend-mode: multiply',
+    device: 'desktop',
+    expected: '!image-fit-mixed',
+    html: imgRow([WHITE_WIDE, WHITE_TALL, WHITE_ULTRA], {
+      frame: 'fr ct',
+      boxed: true,
+      css: '.bx{background:#eee}.fr img{mix-blend-mode:multiply}',
+    }),
+  },
+  {
+    name: 'image-fit-mixed: тёмные края снимков на белой плашке — поля видны',
+    device: 'desktop',
+    expected: 'image-fit-mixed',
+    html: imgRow([DARK_WIDE, DARK_TALL, DARK_ULTRA], { frame: 'fr ct', boxed: true, css: '.bx{background:#fff}' }),
+  },
+  {
+    name: 'image-fit-mixed: тёмные края на светлой плашке с multiply — поля видны',
+    device: 'desktop',
+    expected: 'image-fit-mixed',
+    html: imgRow([DARK_WIDE, DARK_TALL, DARK_ULTRA], {
+      frame: 'fr ct',
+      boxed: true,
+      css: '.bx{background:#eee}.fr img{mix-blend-mode:multiply}',
+    }),
+  },
+  {
+    name: 'image-fit-mixed: белые снимки на заметно другой плашке без multiply — поля видны',
+    device: 'desktop',
+    expected: 'image-fit-mixed',
+    html: imgRow([WHITE_WIDE, WHITE_TALL, WHITE_ULTRA], { frame: 'fr ct', boxed: true, css: '.bx{background:#ddd}' }),
   },
 ];
 
@@ -952,14 +1027,14 @@ describe.skipIf(!hasChromium)('проверки вёрстки · настоящ
       'desktop',
       imgRow([FILE_WIDE, FILE_WIDE, FILE_WIDE]),
       'grid-1',
-      /Фото в 3 карточках ряда обрезаны рамкой 3\d\d×4\d\d px: видно около 53 % кадра.* · .*aspect-\[3\/2\] w-full, img — size-full object-cover/,
+      /Фото в 3 карточках обрезаны рамкой 3\d\d×4\d\d px: видно около 53 % кадра.* · .*aspect-\[3\/2\] w-full, img — size-full object-cover/,
     ],
     [
       'image-fit-mixed',
       'desktop',
       imgRow([FILE_WIDE, FILE_TALL, FILE_ULTRA], { frame: 'fr ct', boxed: true }),
       'grid-1',
-      /Фото в 3 карточках ряда вписаны в рамки \d+×\d+ px по-разному: занимают от 45 % до 83 % рамки.* · .*size-full object-cover, рамке — aspect-\[3\/2\] w-full/,
+      /Фото в 3 карточках вписаны в рамки \d+×\d+ px по-разному: занимают от 45 % до 83 % рамки.* · .*size-full object-cover, рамке — aspect-\[3\/2\] w-full/,
     ],
   ];
   it.each(TEXT_CASES)(
@@ -984,6 +1059,52 @@ describe.skipIf(!hasChromium)('проверки вёрстки · настоящ
     expect(codes).not.toContain('card-void');
     expect(codes).not.toContain('row-unequal');
   }, 60_000);
+
+  it('card-void: находка не зависит от места секции — выше растянутой плитки стоит больше 60 высоких карточек', async () => {
+    const above = `<merfy-section data-section="catalog" data-section-id="catalog-1"><div class="g12">${repeat(70, vTile('s3'))}</div></merfy-section>`;
+    const tiles = `<merfy-section data-section="collections" data-section-id="collections-1"><div class="g12">${vTile('s6 r2') + vTile('s6') + vTile('s6')}</div></merfy-section>`;
+    const rendered = await renderer.open({ html: page(above + tiles, VOID_CSS), devices: ['desktop'] });
+    try {
+      const found = (await rendered.sessions[0]?.layout()) ?? [];
+      expect(found.filter((finding) => finding.code === 'card-void').map((finding) => finding.section)).toEqual([
+        'collections-1',
+      ]);
+    } finally {
+      await rendered.close();
+    }
+  }, 60_000);
+
+  it('card-void: нет — «карточка» с поддеревом больше 150 элементов — целый блок страницы, её не разбирают', async () => {
+    const heavy = `<a class="vt s6 r2" href="#"><div class="ph"><img src="${IMG_A}" alt=""></div><div class="tx"><h3>Шарфы</h3><span>12 товаров</span>${'<i hidden></i>'.repeat(160)}</div></a>`;
+    expect(await codesOn(voidPage(heavy + vTile('s6') + vTile('s6')), 'desktop')).not.toContain('card-void');
+  }, 60_000);
+
+  it('image-cropped и image-fit-mixed: одна сетка — один вердикт и один совет на компьютере и телефоне', async () => {
+    const asked = async (html: string, code: string, device: LookDevice): Promise<string> => {
+      const rendered = await renderer.open({ html, devices: [device] });
+      try {
+        const found = (await rendered.sessions[0]?.layout()) ?? [];
+        return found.find((finding) => finding.code === code)?.text ?? '';
+      } finally {
+        await rendered.close();
+      }
+    };
+    const aspect = (text: string): string | undefined => /aspect-\[\d+\/\d+\]|aspect-square/.exec(text)?.[0];
+    const cards = [FILE_WIDE, FILE_WIDE, FILE_TALL, FILE_WIDE, FILE_WIDE, FILE_WIDE, FILE_TALL, FILE_WIDE];
+    const mixed = [FILE_WIDE, FILE_TALL, FILE_ULTRA, FILE_WIDE, FILE_TALL, FILE_ULTRA, FILE_WIDE, FILE_TALL];
+    const pairs: Array<[string, string]> = [
+      [imgRow(cards), 'image-cropped'],
+      [imgRow(mixed, { frame: 'fr ct', boxed: true, css: '.bx{padding:4px}' }), 'image-fit-mixed'],
+    ];
+    for (const [html, code] of pairs) {
+      const desktop = await asked(html, code, 'desktop');
+      const mobile = await asked(html, code, 'mobile');
+      expect(desktop).not.toBe('');
+      expect(mobile).not.toBe('');
+      expect(aspect(mobile)).toBe(aspect(desktop));
+      expect(desktop).not.toContain('ряда');
+    }
+  }, 120_000);
 
   it('image-cropped и image-fit-mixed: рамка с пропорциями из совета и object-cover не даёт ни одной из них', async () => {
     const files = [FILE_WIDE, FILE_TALL, FILE_ULTRA];

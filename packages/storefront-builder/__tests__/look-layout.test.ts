@@ -2,12 +2,15 @@
 // где не должна (в том числе намеренные наложения, иконки соцсетей, ссылка в абзаце). Пропускается, если браузера
 // Playwright нет (`pnpm exec playwright install chromium`). Сети не нужно: картинки — data:-адреса.
 import { existsSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { deflateSync, crc32 } from 'node:zlib';
 import { chromium } from 'playwright';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ChromiumRenderer } from '../src/look/look-browser';
 import { runLayoutChecks } from '../src/look/look-layout';
-import type { LookDevice, PageSession } from '../src/look/look-types';
+import { openPage } from '../src/look/look-page';
+import { VIEWPORTS, type LayoutFinding, type LookDevice, type PageSession } from '../src/look/look-types';
 
 const hasChromium = existsSync(chromium.executablePath());
 
@@ -1450,3 +1453,135 @@ async function pixelAtCenter(base64: string): Promise<{ red: number; green: numb
     await browser.close();
   }
 }
+
+// ---- card-void: мелкие плитки (живая проба 29.11, 292×427 px, пустота 171 px = 40 %) ----
+
+// Одна высокая плитка (фото во всю высоту) и четыре мелких, растянутых по высоте ряда: у мелких фото сверху (пропорции
+// `photo`), название, а счётчик внизу — пустое поле между ними.
+const smallTiles = (rowHeight: number, photo: string): string =>
+  voidPage(
+    vTile('s6 r2', 'ph fill') + repeat(4, vTile('s3', 'ph sm')),
+    'g12',
+    `.g12{grid-auto-rows:${rowHeight}px}.ph.sm{aspect-ratio:${photo};overflow:hidden}`,
+  );
+
+async function voidTextOf(html: string): Promise<string> {
+  const rendered = await renderer.open({ html, devices: ['desktop'] });
+  try {
+    const found = (await rendered.sessions[0]?.layout()) ?? [];
+    return found.find((finding) => finding.code === 'card-void')?.text ?? '';
+  } finally {
+    await rendered.close();
+  }
+}
+
+// ---- ленивые фото ленты (живая проба 29.11): набор не зависит от того, сколько слайдов окно уже загрузило ----
+
+// Картинки отдаёт настоящий сервер на петле, а страница видит их по публичному имени `img.test` (правило разрешения
+// имён браузера): так запросы проходят тот же фильтр адресов, что и у снимка, а `loading="lazy"` работает как у магазина.
+const LAZY_HOST = 'img.test';
+const dataBytes = (dataUrl: string): Buffer => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+const PHOTO_BYTES: Record<string, Buffer> = { '/tall.png': dataBytes(FILE_TALL), '/wide.png': dataBytes(FILE_WIDE) };
+
+let photoServer: Server | undefined;
+let photoPort = 0;
+const requested: string[] = [];
+
+const photoHandler = (request: IncomingMessage, response: ServerResponse): void => {
+  const path = new URL(request.url ?? '/', 'http://x').pathname;
+  requested.push(path);
+  const bytes = PHOTO_BYTES[path];
+  // /hang.png не отвечает вовсе — картинка, которая не успевает за предел времени проверки.
+  if (bytes === undefined) return;
+  setTimeout(() => response.writeHead(200, { 'content-type': 'image/png' }).end(bytes), 120);
+};
+
+// Лента 240-пиксельных слайдов в окне прокрутки: фото ленивые, рамка одна (4:5); у первых `tall` снимков вертикальные,
+// у остальных горизонтальные (на них рамка обрезает кадр). Окно на компьютере показывает около пяти слайдов, на
+// телефоне — полтора, остальные браузер не грузит.
+const lazyStrip = (files: string[]): string =>
+  `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script id="merfy-config" type="application/json">{"shop":{"url":"http://${LAZY_HOST}:${photoPort}"}}</script>
+<style>*{box-sizing:border-box}body{margin:0;font:16px/1.4 sans-serif}img{display:block}${IMG_ROW_CSS}.ir{display:flex;overflow-x:auto;gap:12px}.ic{flex:0 0 240px}</style></head>
+<body><merfy-section data-section="collections-grid" data-section-id="strip-1"><div class="ir">${files
+    .map(
+      (file, index) =>
+        `<a class="ic" href="#"><div class="fr"><img loading="lazy" src="${file}?n=${index}" alt=""></div><h3>Шарфы</h3></a>`,
+    )
+    .join('')}</div></merfy-section></body></html>`;
+
+async function stripFindings(html: string, device: LookDevice): Promise<LayoutFinding[]> {
+  const browser = await chromium.launch({
+    args: [
+      '--no-sandbox',
+      `--host-resolver-rules=MAP ${LAZY_HOST} 127.0.0.1`,
+      // Страница по «публичному» имени не может открыть петлю (защита частных сетей) — в тесте иначе картинок не будет.
+      '--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights,LocalNetworkAccessChecks,PrivateNetworkAccessForWorkers',
+    ],
+  });
+  const mobile = device === 'mobile';
+  const context = await browser.newContext({
+    viewport: VIEWPORTS[device],
+    isMobile: mobile,
+    hasTouch: mobile,
+    deviceScaleFactor: 1,
+  });
+  try {
+    const session = await openPage(context, device, html);
+    return await session.layout();
+  } finally {
+    await browser.close();
+  }
+}
+
+const countOf = (finding: LayoutFinding | undefined): number =>
+  Number(/Фото в (\d+) карточках/.exec(finding?.text ?? '')?.[1] ?? 0);
+const croppedOf = (found: LayoutFinding[]): LayoutFinding | undefined =>
+  found.find((finding) => finding.code === 'image-cropped');
+
+describe.skipIf(!hasChromium)('image-cropped · ленивые фото ленты', () => {
+  beforeAll(async () => {
+    photoServer = createServer(photoHandler);
+    await new Promise<void>((resolve) => photoServer?.listen(0, '127.0.0.1', resolve));
+    const address: AddressInfo | string | null | undefined = photoServer.address();
+    photoPort = typeof address === 'object' && address !== null ? address.port : 0;
+  });
+  afterAll(() => {
+    photoServer?.closeAllConnections();
+    photoServer?.close();
+  });
+
+  const twelve = [...Array.from({ length: 2 }, () => '/tall.png'), ...Array.from({ length: 10 }, () => '/wide.png')];
+
+  it('в набор идут все 12 слайдов, а не те, что окно успело загрузить: вердикт и совет одни на компьютере и телефоне', async () => {
+    const html = lazyStrip(twelve);
+    const desktop = croppedOf(await stripFindings(html, 'desktop'));
+    const mobile = croppedOf(await stripFindings(html, 'mobile'));
+    expect(countOf(desktop)).toBe(12);
+    expect(countOf(mobile)).toBe(12);
+    expect(mobile?.text).toBe(desktop?.text);
+  }, 60_000);
+
+  it('картинка, которая не отдаётся дольше предела, не роняет проверку и не идёт в набор', async () => {
+    const started = Date.now();
+    const found = croppedOf(await stripFindings(lazyStrip([...twelve, '/hang.png']), 'mobile'));
+    expect(countOf(found)).toBe(12);
+    expect(requested).toContain('/hang.png');
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 60_000);
+});
+
+describe.skipIf(!hasChromium)('card-void · мелкие плитки', () => {
+  it('находка: плитки 280×427 px, под названием пустое поле ≈ 160 px (38 % высоты)', async () => {
+    const text = await voidTextOf(smallTiles(427, '3/2'));
+    expect(text).toMatch(/В карточке 280×427 px пустое поле высотой 1[5-6]\d px \(3[7-9] %/);
+  }, 60_000);
+
+  it('нет: полоса 120 px при той же карточке 280×427 px (меньше minVoid)', async () => {
+    expect(await voidTextOf(smallTiles(427, '5/4'))).toBe('');
+  }, 60_000);
+
+  it('нет: полоса 147 px, но это меньше 30 % высоты карточки 280×600 px', async () => {
+    expect(await voidTextOf(smallTiles(600, '3/4'))).toBe('');
+  }, 60_000);
+});

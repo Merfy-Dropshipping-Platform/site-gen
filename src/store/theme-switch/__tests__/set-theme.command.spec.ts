@@ -113,7 +113,12 @@ function makeBareSites(): SitesDomainService {
 }
 
 function setup(
-  opts: { themeId?: string; status?: string; initial?: any } = {},
+  opts: {
+    themeId?: string;
+    status?: string;
+    initial?: any;
+    catalog?: readonly string[];
+  } = {},
 ) {
   const site = {
     id: "site-1",
@@ -154,7 +159,7 @@ function setup(
   const command = new SetThemeCommand(
     sites as any,
     content,
-    catalogOf(THEMES),
+    catalogOf(opts.catalog ?? THEMES),
     {
       emit: (pattern: string, payload: any) =>
         events.push({ pattern, payload }),
@@ -471,6 +476,22 @@ describe("SetTheme: проверки входа и тема по каталог�
     });
     expect(store.revisions.size).toBe(1);
     expect(site.themeId).toBe("rose");
+  });
+
+  it("новая тема (nova) ставится командой SetTheme — сторож старых RPC её не задевает", async () => {
+    const { command, site, store } = setup({
+      themeId: "bloom",
+      initial: { pages: [], pagesData: {} },
+      catalog: [...THEMES, "nova"],
+    });
+    const result = await command.execute({
+      tenantId: "t1",
+      siteId: "site-1",
+      themeId: "nova",
+    });
+    expect(result.ok).toBe(true);
+    expect(site.themeId).toBe("nova");
+    expect(store.revisions.size).toBe(2);
   });
 
   it("чужой или несуществующий магазин — site_not_found", async () => {

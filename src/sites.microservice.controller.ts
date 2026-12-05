@@ -26,6 +26,10 @@ import { SectionIdDuplicateError } from "./content/section-ids";
 import { RoleDuplicateError } from "./content/section-roles";
 import { CONSTRUCTOR_LABELS, labelsOf, parseWriter } from "./content/writer";
 import { parseUndoScope, undoSourceOf } from "./content/undo-agent-write";
+import {
+  requestedThemeId,
+  ThemeWriteGate,
+} from "./store/theme-switch/theme-write-gate";
 
 /** Самая длинная длина ключа от повторов, которую пускает слой шлюза. */
 const IDEMPOTENCY_KEY_MAX = 255;
@@ -84,6 +88,9 @@ export class SitesMicroserviceController {
   constructor(
     private readonly service: SitesDomainService,
     @Optional() private readonly publishCheck?: PublishCheckService,
+    // Без `@Optional`: Nest не поднимет сервис без сторожа. `?` в типе — только
+    // для старых spec, которые строят контроллер вручную без записи темы.
+    private readonly themeGate?: ThemeWriteGate,
   ) {}
 
   @MessagePattern("sites.create_site")
@@ -98,6 +105,8 @@ export class SitesMicroserviceController {
           message: "tenantId, actorUserId and name are required",
         };
       }
+      const refusal = await this.themeGate?.refusal({ tenantId, themeId });
+      if (refusal) return refusal;
       const result = await this.service.create({
         tenantId,
         actorUserId,
@@ -199,6 +208,8 @@ export class SitesMicroserviceController {
       const { tenantId, siteId, patch, actorUserId } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
+      const refusal = await this.themeWriteRefusal(tenantId, siteId, patch);
+      if (refusal) return refusal;
       const ok = await this.service.update({
         tenantId,
         siteId,
@@ -210,6 +221,22 @@ export class SitesMicroserviceController {
       this.logger.error("update_site failed", e);
       return { success: false, message: e?.message ?? "internal_error" };
     }
+  }
+
+  /** Отказ, если патч меняет тему в обход каталога и команд; `null` — можно писать. */
+  private async themeWriteRefusal(
+    tenantId: string,
+    siteId: string,
+    patch: unknown,
+  ) {
+    const themeId = requestedThemeId(patch);
+    if (!themeId || !this.themeGate) return null;
+    const current = await this.service.get(tenantId, siteId);
+    return this.themeGate.refusal({
+      tenantId,
+      themeId,
+      currentThemeId: current?.themeId ?? null,
+    });
   }
 
   @MessagePattern("sites.delete_site")

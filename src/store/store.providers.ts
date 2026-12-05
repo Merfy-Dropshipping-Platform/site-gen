@@ -22,6 +22,7 @@ import { DrizzleStoreRegistry, STORE_REGISTRY } from "./store-registry";
 import { DbThemeCatalog, THEME_CATALOG } from "./theme-catalog";
 import { StoreCommandsController } from "./store-commands.controller";
 import { SetThemeCommand } from "./theme-switch/set-theme.command";
+import { ThemeWriteGate } from "./theme-switch/theme-write-gate";
 import { PlaceSkeletonCommand } from "./skeleton/place-skeleton.command";
 import { CheckoutSetJob } from "./skeleton/checkout-set.job";
 import {
@@ -42,6 +43,8 @@ export const STORE_PROVIDERS: Provider[] = [
   StoreLifecycleScheduler,
   CreateStoreCommand,
   SetThemeCommand,
+  // Сторож записи themeId старыми RPC sites.update_site / sites.create_site.
+  ThemeWriteGate,
   // Заготовка магазина новой темы: секции — через сборщик витрин (свой экземпляр клиента, как у ExtensionSectionsModule:
   // StorefrontPreviewModule его не экспортирует).
   StorefrontBuilderClient,

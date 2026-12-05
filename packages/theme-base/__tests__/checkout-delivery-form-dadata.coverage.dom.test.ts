@@ -208,6 +208,39 @@ describe("CheckoutDeliveryForm — DaData init script", () => {
       expect(addressChangedEvents.length).toBe(1);
     });
 
+    // Баг 05.12 (dev, все темы): клик по карточке «Пункт выдачи СДЭК» уводил
+    // фокус из поля адреса → blur слал address-changed с тем же адресом →
+    // пересчёт тарифов сбрасывал выбор покупателя на первую опцию.
+    it("blur/change без реальной смены адреса повторно НЕ диспатчит; смена адреса — диспатчит", () => {
+      const section = mountDom();
+      runInitScript(section);
+      section.setAttribute("data-selected-city-fias-id", "fias-1");
+      const address = section.querySelector(
+        '[data-checkout-dadata-input="address"]',
+      ) as HTMLInputElement;
+      const postal = section.querySelector(
+        '[data-checkout-field="postalCode"] input',
+      ) as HTMLInputElement;
+      postal.value = "125009";
+      postal.dispatchEvent(new Event("change", { bubbles: true }));
+      jest.advanceTimersByTime(400);
+      expect(addressChangedEvents.length).toBe(1);
+
+      // Фокус ушёл на карточку доставки — адрес тот же.
+      address.dispatchEvent(new Event("blur", { bubbles: true }));
+      jest.advanceTimersByTime(400);
+      postal.dispatchEvent(new Event("change", { bubbles: true }));
+      jest.advanceTimersByTime(400);
+      expect(addressChangedEvents.length).toBe(1);
+
+      // Покупатель сменил индекс — событие уходит.
+      postal.value = "101000";
+      postal.dispatchEvent(new Event("change", { bubbles: true }));
+      jest.advanceTimersByTime(400);
+      expect(addressChangedEvents.length).toBe(2);
+      expect(addressChangedEvents.at(-1).postalCode).toBe("101000");
+    });
+
     it("без сохранённого fiasId, но с текстом города ≥3 символов — резолвит через DaData (last-resort)", async () => {
       fetchMock.mockImplementation((url: string) => {
         if (/suggest\/address/.test(url))

@@ -717,11 +717,12 @@ const paddingStyle = padding ? `padding-top:${padding.top}px; padding-bottom:${p
       // Puck), сигнатура при этом остаётся → без проверки childElementCount список бы
       // остался пустым («ничего не грузится»). Считаем карточки: не совпало (морф
       // очистил) → пере-собираем; совпало → скип (нет моргания).
+      var selectedIdx = selectedIndex(options, addressKnown);
       if (listEl.__deliverySig !== __deliverySig || listEl.childElementCount !== options.length) {
       listEl.__deliverySig = __deliverySig;
       listEl.innerHTML = options.map(function (opt, idx) {
-        // Без адреса — показ без предвыбора (ни одна карточка не selected).
-        var selected = addressKnown && idx === 0;
+        // Без адреса и без выбора покупателя — показ без предвыбора.
+        var selected = idx === selectedIdx;
         var cls = OPTION_CLS + (selected ? ' ' + OPTION_SELECTED_CLS : '');
         var priceText = opt.priceCents === 0 ? 'Бесплатно' : fmt(opt.priceCents);
         var radioOuterCls = RADIO_OUTER_BASE + ' ' + (selected ? RADIO_OUTER_SELECTED : RADIO_OUTER_UNSELECTED);
@@ -752,11 +753,46 @@ const paddingStyle = padding ? `padding-top:${padding.top}px; padding-bottom:${p
       }).join('');
       }
       showList();
+      // Подсветка — всегда по фактическому выбору: при той же сигнатуре список
+      // не пересобирается, и без этого карточка осталась бы подсвечена старой.
+      markSelected(listEl.querySelectorAll('[data-delivery-option]')[selectedIdx] || null);
 
-      // По умолчанию выбран первый — диспатчим событие чтобы Totals обновился.
-      // Без адреса предвыбора нет: показываем карточки, но Totals не трогаем,
-      // пока пользователь сам не выберет метод.
-      if (addressKnown) dispatchSelection(options[0]);
+      // Выбор покупателя переживает пересчёт (смена адреса, корзины): тот же
+      // способ из нового списка, с новой ценой. Первая опция — только когда
+      // выбора не было или его способа больше нет. Без адреса и без выбора
+      // предвыбора нет: Totals не трогаем, пока покупатель сам не выберет.
+      if (selectedIdx >= 0) dispatchSelection(options[selectedIdx]);
+    }
+
+    // «Тот же способ» в новом списке: тип карточки (перевозчик+режим / свой
+    // тариф / самовывоз), тип точки, id своего тарифа и id точки самовывоза.
+    // Тариф перевозчика и цена в ключ не входят: после пересчёта у того же
+    // способа может смениться самый дешёвый тариф — берём новый, способ тот же.
+    function optionKey(opt) {
+      return [opt.type, opt.pickupPointKind || '', opt.customTariffId || '', opt.pickupPointId || ''].join('|');
+    }
+    function selectedIndex(options, addressKnown) {
+      var keep = lastOpt ? optionKey(lastOpt) : null;
+      var kept = keep ? options.findIndex(function (o) { return optionKey(o) === keep; }) : -1;
+      var fallback = addressKnown ? 0 : -1;
+      return kept >= 0 ? kept : fallback;
+    }
+
+    // Снять выделение со всех карточек и выделить переданную (null — ни одну).
+    function markSelected(card) {
+      var cards = listEl.querySelectorAll('[data-delivery-option]');
+      for (var i = 0; i < cards.length; i++) setCardSelected(cards[i], cards[i] === card);
+    }
+    function setCardSelected(c, on) {
+      c.classList.toggle(OPTION_SELECTED_CLS, on);
+      if (on) c.setAttribute('data-selected', 'true'); else c.removeAttribute('data-selected');
+      var dotEl = c.querySelector('[data-delivery-radio-dot]');
+      if (dotEl) {
+        dotEl.className = RADIO_OUTER_BASE + ' ' + (on ? RADIO_OUTER_SELECTED : RADIO_OUTER_UNSELECTED);
+        dotEl.innerHTML = on ? '<span class="' + RADIO_DOT + '"></span>' : '';
+      }
+      var ri = c.querySelector('[data-delivery-radio]');
+      if (ri) ri.checked = on;
     }
 
     // Только отправка события (без управления пикером) — для re-emit при выборе
@@ -795,32 +831,7 @@ const paddingStyle = padding ? `padding-top:${padding.top}px; padding-bottom:${p
     listEl.addEventListener('click', function (e) {
       var card = e.target.closest && e.target.closest('[data-delivery-option]');
       if (!card) return;
-
-      var cards = listEl.querySelectorAll('[data-delivery-option]');
-      for (var i = 0; i < cards.length; i++) {
-        var c = cards[i];
-        c.classList.remove('border-[rgb(var(--color-text))]');
-        c.removeAttribute('data-selected');
-        // снять radio dot + reset outer circle
-        var dotEl = c.querySelector('[data-delivery-radio-dot]');
-        if (dotEl) {
-          dotEl.className = RADIO_OUTER_BASE + ' ' + RADIO_OUTER_UNSELECTED;
-          dotEl.innerHTML = '';
-        }
-        // uncheck input
-        var ri = c.querySelector('[data-delivery-radio]');
-        if (ri) ri.checked = false;
-      }
-      // selected — добавляем border + radio dot + check input
-      card.classList.add('border-[rgb(var(--color-text))]');
-      card.setAttribute('data-selected', 'true');
-      var newDot = card.querySelector('[data-delivery-radio-dot]');
-      if (newDot) {
-        newDot.className = RADIO_OUTER_BASE + ' ' + RADIO_OUTER_SELECTED;
-        newDot.innerHTML = '<span class="' + RADIO_DOT + '"></span>';
-      }
-      var newRadio = card.querySelector('[data-delivery-radio]');
-      if (newRadio) newRadio.checked = true;
+      markSelected(card);
 
       var labelEl = card.querySelector('[data-delivery-label]');
       dispatchSelection({

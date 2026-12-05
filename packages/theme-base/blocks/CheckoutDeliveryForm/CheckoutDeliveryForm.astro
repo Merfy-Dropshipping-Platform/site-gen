@@ -156,6 +156,7 @@ const paddingStyle = padding
     // Logistics: эмитим checkout:address-changed когда меняется
     // city/postal — CheckoutDeliveryMethod слушает и пересчитывает тарифы.
     var dispatchAddressTimer;
+    var lastSentAddressKey = null; // адрес последнего отправленного события (JSON detail)
     // Перевозчики без кодов ФИАС (ПЭК и, вероятно, следующие) ищут город по
     // имени/региону/координатам (research.md 1.12: «Кодов ФИАС ПЭК не
     // понимает: город, регион, координаты»). Сохраняем их РЯДОМ с fiasId —
@@ -230,16 +231,21 @@ const paddingStyle = padding
         var region = section.getAttribute('data-selected-region') || '';
         var lat = parseFloat(section.getAttribute('data-selected-lat') || '');
         var lon = parseFloat(section.getAttribute('data-selected-lon') || '');
-        document.dispatchEvent(new CustomEvent('checkout:address-changed', {
-          detail: {
-            cityFiasId: cityFiasId,
-            postalCode: postalCode,
-            city: cityName || null,
-            region: region || null,
-            lat: isNaN(lat) ? null : lat,
-            lon: isNaN(lon) ? null : lon,
-          },
-        }));
+        var detail = {
+          cityFiasId: cityFiasId,
+          postalCode: postalCode,
+          city: cityName || null,
+          region: region || null,
+          lat: isNaN(lat) ? null : lat,
+          lon: isNaN(lon) ? null : lon,
+        };
+        // Событие — только при реальной смене адреса. blur/change/input
+        // срабатывают и без неё (клик по карточке доставки уводит фокус из
+        // поля): лишнее событие запускало пересчёт тарифов посреди выбора.
+        var key = JSON.stringify(detail);
+        if (key === lastSentAddressKey) return;
+        lastSentAddressKey = key;
+        document.dispatchEvent(new CustomEvent('checkout:address-changed', { detail: detail }));
       }, 400);
     }
 

@@ -20,10 +20,19 @@ ENV NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN}
 # a --frozen-lockfile install. Cache boundary (this layer only invalidates when
 # a manifest/lock/workspace/npmrc changes) is preserved.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY packages/stand-check/package.json ./packages/stand-check/package.json
+COPY packages/storefront-build/package.json ./packages/storefront-build/package.json
+COPY packages/storefront-storage/package.json ./packages/storefront-storage/package.json
+COPY packages/storefront-builder/package.json ./packages/storefront-builder/package.json
+COPY packages/storefront-shell/package.json ./packages/storefront-shell/package.json
+COPY packages/storefront-sections/package.json ./packages/storefront-sections/package.json
 COPY packages/theme-contract/package.json ./packages/theme-contract/package.json
 COPY packages/theme-base/package.json ./packages/theme-base/package.json
+COPY packages/storefront-config/package.json ./packages/storefront-config/package.json
 COPY packages/theme-bloom/package.json ./packages/theme-bloom/package.json
 COPY packages/theme-satin/package.json ./packages/theme-satin/package.json
+COPY packages/tokens/package.json ./packages/tokens/package.json
+COPY packages/sdk-docs/package.json ./packages/sdk-docs/package.json
 RUN pnpm install --frozen-lockfile
 
 COPY . .
@@ -87,9 +96,34 @@ RUN test -f /app/dist/theme-sections/rose/manifest.json \
     || (echo "FATAL: compile-theme-sections did not produce rose manifest" && exit 1)
 
 # ========================
+# Stage 1b: рисовальщик сборщика витрин (блок 6 «Каркаса витрины») — серверная
+# сборка каждой темы новой архитектуры (theme-versions.json) в
+# themes/<тема>/dist-renderer. Зависимости тем поставил build:themes выше.
+# Образ sites эту стадию не собирает: она нужна только цели storefront-builder.
+# ========================
+FROM builder AS storefront-renderer
+RUN pnpm --filter @merfy/storefront-builder renderer
+RUN test -f /app/themes/nova/dist-renderer/server/entry.mjs \
+    || (echo "FATAL: storefront-builder renderer did not produce themes/nova/dist-renderer" && exit 1)
+# Ядро секций @merfy/shell (блок 5 «Секций и SDK», часть 5б): собирается один раз на версию платформы; сборка магазина
+# собирает из dist/core.js бандл каждой страницы. Части страницы — packages/storefront-shell/core-parts.json.
+RUN pnpm --filter @merfy/shell build
+RUN test -f /app/packages/storefront-shell/dist/core.json && test -f /app/packages/storefront-shell/dist/core.js \
+    && test -f /app/packages/storefront-shell/dist/behaviors/behaviors.json \
+    && test -f /app/packages/storefront-shell/dist/preview.js \
+    || (echo "FATAL: @merfy/shell build did not produce dist/core.json, core.js, behaviors/behaviors.json and preview.js" && exit 1)
+# Процессы проверки и рендера секций (блок 2 «Секций и SDK»): собранные файлы dist-render — их запускает Node под
+# --permission, без tsx.
+RUN pnpm --filter @merfy/storefront-sections build:workers
+RUN for f in render-worker check-worker sandbox-probe; do \
+      test -f "/app/packages/storefront-sections/dist-render/$f.mjs" \
+        || (echo "FATAL: storefront-sections build:workers did not produce dist-render/$f.mjs" && exit 1); \
+    done
+
+# ========================
 # Stage 2: Production
 # ========================
-FROM node:24-alpine
+FROM node:24-alpine AS runtime
 
 WORKDIR /app
 
@@ -116,3 +150,76 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -f http://localhost:${PORT:-3114}/health || exit 1
 
 CMD ["sh", "-c", "node dist/src/db/manual-migrate.js && node dist/src/main.js"]
+
+# ========================
+# Stage 3: сборщик витрин (блок 6, В6-1 А) — тот же образ, своя команда запуска.
+# В Coolify: отдельное приложение, Docker Build Stage Target = storefront-builder.
+# ========================
+FROM runtime AS storefront-builder
+
+# Тема nova с её зависимостями и сборкой рисовальщика — только в образе сборщика.
+COPY --from=storefront-renderer /app/themes/nova /app/themes/nova
+COPY --from=storefront-renderer /app/packages/storefront-shell/dist /app/packages/storefront-shell/dist
+# Процессы рендера и проверки секций (блок 2 «Секций и SDK», «Решил сам» пп. 1, 2): бинарник Node 26 — под --permission
+# сеть закрыта только с 25-й версии, сам сборщик остаётся на 24; база образов одна — alpine 3.24. Сборщик — root, у
+# каждого процесса — свой пользователь ОС (В2-3 А): uid 10001–11000, по одному на живой процесс, группа sandbox (10001).
+# Сигнал процессу другого пользователя ОС ядро не пропускает (EPERM) — ни сборщику, ни соседнему процессу рендера, и
+# инспектор по сигналу (process._debugProcess) у них не открыть. Записей этих uid в /etc/passwd нет: Node запускает
+# процесс по числу. --disable-sigusr1 у сборщика — запасной слой; процессам рендера NODE_OPTIONS не достаётся (окружение
+# у них пустое), этот флаг им ставит isolation.ts. Отчёт песочницы — строка журнала render-sandbox при старте сборщика.
+COPY --from=node:26.12.0-alpine3.24 /usr/local/bin/node /usr/local/bin/node26
+RUN addgroup -g 10001 -S sandbox
+COPY --from=storefront-renderer /app/packages/storefront-sections/dist-render /app/packages/storefront-sections/dist-render
+ENV SECTION_RENDER_NODE=/usr/local/bin/node26 SECTION_RENDER_UID_FIRST=10001 SECTION_RENDER_UID_COUNT=1000 SECTION_RENDER_GID=10001
+ENV NODE_OPTIONS=--disable-sigusr1
+ENV PORT=8080
+EXPOSE 8080
+WORKDIR /app/packages/storefront-builder
+CMD ["node_modules/.bin/tsx", "src/main.ts"]
+
+# ========================
+# Stage 4: проверяющий процесс выпуска (блок 10, П10-3 В) — паспорт главной магазина в браузере, по одному магазину.
+# Chromium на Alpine не работает, поэтому база — образ Playwright той же версии, что пакет playwright (1.59.1), а
+# зависимости ставятся здесь заново: node_modules стадии builder собраны под musl.
+# В Coolify: отдельное приложение, Docker Build Stage Target = storefront-checker, предел памяти — в его настройках.
+# ========================
+FROM mcr.microsoft.com/playwright:v1.59.1-noble AS storefront-checker
+
+WORKDIR /app
+RUN npm install -g pnpm@10.14.0
+ARG NODE_AUTH_TOKEN
+ENV NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN}
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY packages/stand-check/package.json ./packages/stand-check/package.json
+COPY packages/storefront-build/package.json ./packages/storefront-build/package.json
+COPY packages/storefront-storage/package.json ./packages/storefront-storage/package.json
+COPY packages/storefront-builder/package.json ./packages/storefront-builder/package.json
+COPY packages/storefront-shell/package.json ./packages/storefront-shell/package.json
+COPY packages/storefront-sections/package.json ./packages/storefront-sections/package.json
+COPY packages/theme-contract/package.json ./packages/theme-contract/package.json
+COPY packages/theme-base/package.json ./packages/theme-base/package.json
+COPY packages/storefront-config/package.json ./packages/storefront-config/package.json
+COPY packages/theme-bloom/package.json ./packages/theme-bloom/package.json
+COPY packages/theme-satin/package.json ./packages/theme-satin/package.json
+COPY packages/tokens/package.json ./packages/tokens/package.json
+COPY packages/sdk-docs/package.json ./packages/sdk-docs/package.json
+RUN pnpm install --frozen-lockfile --filter "@merfy/storefront-builder..."
+COPY packages/stand-check ./packages/stand-check
+COPY packages/storefront-build ./packages/storefront-build
+COPY packages/storefront-storage ./packages/storefront-storage
+COPY packages/storefront-shell ./packages/storefront-shell
+COPY packages/storefront-sections ./packages/storefront-sections
+COPY packages/storefront-config ./packages/storefront-config
+COPY packages/tokens ./packages/tokens
+# Реестр библиотеки шрифтов (блок 12): storefront-build читает его при старте (src/fonts.ts) и берёт в отпечаток
+# платформы (src/render-files.ts). Остальной theme-contract проверяющему не нужен.
+COPY packages/theme-contract/fonts ./packages/theme-contract/fonts
+COPY packages/storefront-builder ./packages/storefront-builder
+ENV NODE_ENV=production
+ENV PORT=8080
+EXPOSE 8080
+WORKDIR /app/packages/storefront-builder
+CMD ["node_modules/.bin/tsx", "src/checker/main.ts"]
+
+# Последняя стадия — образ sites как прежде: без цели сборки Coolify собирает её.
+FROM runtime

@@ -1,0 +1,7 @@
+{
+  "sdk": 1,
+  "name": "list",
+  "kind": "section",
+  "title": "Отзывы",
+  "uses": ["cart"]
+}

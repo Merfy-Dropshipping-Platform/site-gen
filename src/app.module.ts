@@ -38,6 +38,10 @@ import { ThemesService } from "./themes.service";
 import { ThemesMicroserviceController } from "./themes.microservice.controller";
 import { EventsModule } from "./events/events.module";
 import { ActivityLogModule } from "./activity-log/activity-log.module";
+import { StorefrontHandoffModule } from "./storefront-handoff/storefront-handoff.module";
+import { StorefrontPreviewModule } from "./storefront-preview/storefront-preview.module";
+import { ExtensionSectionsModule } from "./extension-sections/extension-sections.module";
+import { DesignModule } from "./design/design.module";
 import { BillingListenerController } from "./billing/billing.listener";
 import { BillingClient } from "./billing/billing.client";
 import { BillingEventsConsumer } from "./billing/billing-events.consumer";
@@ -46,6 +50,8 @@ import { CoolifyProvider } from "./deployments/coolify.provider";
 import { DeploymentsService } from "./deployments/deployments.service";
 import { TraefikRouterService } from "./deployments/traefik-router.service";
 import { S3StorageService } from "./storage/s3.service";
+import { MediaImagesService } from "./storage/images/media-images.service";
+import { ImageBackfillService } from "./storage/images/image-backfill.service";
 import { ScheduleModule } from "@nestjs/schedule";
 import { RetentionScheduler } from "./scheduler/retention.scheduler";
 import { BillingSyncScheduler } from "./scheduler/billing-sync.scheduler";
@@ -75,6 +81,9 @@ import { BlocksController } from "./controllers/blocks.controller";
 import { PagesModule } from "./pages/pages.module";
 import { DocumentAdapter } from "./content/document.adapter";
 import { StoreContentService } from "./content/store-content.service";
+import { PublishCheckService } from "./publish-check/publish-check.service";
+import { StorefrontLookClient } from "./publish-check/look.client";
+import { STORE_CONTROLLERS, STORE_PROVIDERS } from "./store/store.providers";
 
 @Module({
   imports: [
@@ -91,6 +100,12 @@ import { StoreContentService } from "./content/store-content.service";
     ScheduleModule.forRoot(),
     RabbitMQModule,
     ActivityLogModule,
+    StorefrontHandoffModule,
+    StorefrontPreviewModule,
+    // Секции расширений от сервиса extensions (блок 12 «Секций и SDK»).
+    ExtensionSectionsModule,
+    // «Дизайн по ссылке» (21.11): RPC design.* и чистка design_looks.
+    DesignModule,
     EventsModule,
     DatabaseModule,
     DomainModule,
@@ -113,17 +128,24 @@ import { StoreContentService } from "./content/store-content.service";
     MediaUploadController,
     PublicationsMicroserviceController,
     BlocksController,
+    // Этап 3: RPC команд магазина (sites.cmd.*, sites.query.store_status).
+    ...STORE_CONTROLLERS,
   ],
   providers: [
     SitesDomainService,
     DocumentAdapter,
     StoreContentService,
+    // Проверка публикации магазина новой темы (16.11): снимки через storefront-checker, товары.
+    PublishCheckService,
+    StorefrontLookClient,
     ThemesService,
     SiteGeneratorService,
     CoolifyProvider,
     DeploymentsService,
     TraefikRouterService,
     S3StorageService,
+    MediaImagesService,
+    ImageBackfillService,
     RetentionScheduler,
     BillingSyncScheduler,
     SiteProvisioningScheduler,
@@ -141,6 +163,8 @@ import { StoreContentService } from "./content/store-content.service";
     // Перевод секций «Публикации» в ревизиях на id блогов — фоном после старта (вместо миграции 0028).
     PublicationsRevisionBlogRefsJob,
     HealthMonitorService,
+    // Этап 3: сага рождения магазина, доводчик, команды (src/store/).
+    ...STORE_PROVIDERS,
   ],
 })
 export class AppModule {}

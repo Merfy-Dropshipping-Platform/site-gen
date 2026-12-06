@@ -8,7 +8,7 @@
  * - sites.freeze_tenant, sites.unfreeze_tenant
  * - sites.check_availability, sites.health_check
  */
-import { Controller, Logger } from "@nestjs/common";
+import { Controller, Logger, Optional } from "@nestjs/common";
 import {
   Ctx,
   EventPattern,
@@ -17,23 +17,96 @@ import {
   RmqContext,
 } from "@nestjs/microservices";
 import { SitesDomainService } from "./sites.service";
+import { PublishCheckService } from "./publish-check/publish-check.service";
+import {
+  RevisionConflictError,
+  RevisionMergeConflictError,
+} from "./content/store-content.port";
+import { SectionIdDuplicateError } from "./content/section-ids";
+import { RoleDuplicateError } from "./content/section-roles";
+import { CONSTRUCTOR_LABELS, labelsOf, parseWriter } from "./content/writer";
+import { parseUndoScope, undoSourceOf } from "./content/undo-agent-write";
+import {
+  requestedThemeId,
+  ThemeWriteGate,
+} from "./store/theme-switch/theme-write-gate";
+
+/** Самая длинная длина ключа от повторов, которую пускает слой шлюза. */
+const IDEMPOTENCY_KEY_MAX = 255;
+
+/** Ключ от повторов из RPC: нет — `undefined`; не строка или слишком длинный — отказ. */
+function parseIdempotencyKey(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const valid =
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= IDEMPOTENCY_KEY_MAX;
+  if (!valid) throw new Error("invalid_idempotency_key");
+  return value;
+}
+
+/** Ошибка записи ревизии → устойчивый конверт RPC (шлюз отображает код в HTTP). */
+function revisionWriteFailure(e: any) {
+  if (e instanceof RevisionMergeConflictError) {
+    return {
+      success: false,
+      code: "REVISION_MERGE_CONFLICT",
+      message: e.message,
+      conflicts: e.conflicts,
+    };
+  }
+  if (e instanceof RevisionConflictError) {
+    return {
+      success: false,
+      code: "REVISION_CONFLICT",
+      message: "revision_conflict",
+    };
+  }
+  if (e instanceof SectionIdDuplicateError) {
+    return {
+      success: false,
+      code: "section-id-duplicate",
+      message: e.message,
+      duplicates: e.duplicates,
+    };
+  }
+  // Блок 12, часть 12а: второй экземпляр секции с ролью; шлюз отдаёт ответ как есть.
+  if (e instanceof RoleDuplicateError) {
+    return {
+      success: false,
+      code: "role-duplicate",
+      message: e.message,
+      duplicates: e.duplicates,
+    };
+  }
+  return { success: false, message: e?.message ?? "internal_error" };
+}
 
 @Controller()
 export class SitesMicroserviceController {
   private readonly logger = new Logger(SitesMicroserviceController.name);
-  constructor(private readonly service: SitesDomainService) {}
+  constructor(
+    private readonly service: SitesDomainService,
+    @Optional() private readonly publishCheck?: PublishCheckService,
+    // Без `@Optional`: Nest не поднимет сервис без сторожа. `?` в типе — только
+    // для старых spec, которые строят контроллер вручную без записи темы.
+    private readonly themeGate?: ThemeWriteGate,
+  ) {}
 
   @MessagePattern("sites.create_site")
   async createSite(@Payload() data: any, @Ctx() _ctx: RmqContext) {
     try {
       this.logger.log(`create_site request: ${JSON.stringify(data)}`);
-      const { tenantId, actorUserId, name, slug, companyName, themeId } = data ?? {};
+      const { tenantId, actorUserId, name, slug, companyName, themeId } =
+        data ?? {};
       if (!tenantId || !actorUserId || !name) {
         return {
           success: false,
           message: "tenantId, actorUserId and name are required",
         };
       }
+      const refusal = await this.themeGate?.refusal({ tenantId, themeId });
+      if (refusal) return refusal;
       const result = await this.service.create({
         tenantId,
         actorUserId,
@@ -135,6 +208,8 @@ export class SitesMicroserviceController {
       const { tenantId, siteId, patch, actorUserId } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
+      const refusal = await this.themeWriteRefusal(tenantId, siteId, patch);
+      if (refusal) return refusal;
       const ok = await this.service.update({
         tenantId,
         siteId,
@@ -146,6 +221,22 @@ export class SitesMicroserviceController {
       this.logger.error("update_site failed", e);
       return { success: false, message: e?.message ?? "internal_error" };
     }
+  }
+
+  /** Отказ, если патч меняет тему в обход каталога и команд; `null` — можно писать. */
+  private async themeWriteRefusal(
+    tenantId: string,
+    siteId: string,
+    patch: unknown,
+  ) {
+    const themeId = requestedThemeId(patch);
+    if (!themeId || !this.themeGate) return null;
+    const current = await this.service.get(tenantId, siteId);
+    return this.themeGate.refusal({
+      tenantId,
+      themeId,
+      currentThemeId: current?.themeId ?? null,
+    });
   }
 
   @MessagePattern("sites.delete_site")
@@ -200,16 +291,70 @@ export class SitesMicroserviceController {
     }
   }
 
+  /**
+   * Публикация. Магазин новой темы сначала проходит проверку публикации
+   * (`publish-check/`, 16.11) по изменённому с прошлой публикации: ошибка —
+   * отказ `publish_blocked` с находками (`check`), `message` — список того,
+   * что починить, словами. `skipChecks: true` — мерчант сам сказал
+   * «опубликовать как есть». `actorUserId` — кто нажал публикацию: уходит в
+   * событие сборщику (`publishedBy`) и в журнал.
+   */
   @MessagePattern("sites.publish")
   async publish(@Payload() data: any) {
     try {
-      const { tenantId, siteId, mode } = data ?? {};
+      const { tenantId, siteId, mode, skipChecks, actorUserId } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
-      const res = await this.service.publish({ tenantId, siteId, mode });
-      return { success: true, ...res };
+      const gate = this.publishCheck
+        ? await this.publishCheck.gate(tenantId, siteId, skipChecks === true)
+        : { blocked: false as const, check: null };
+      if (gate.blocked) {
+        return {
+          success: false,
+          error: "publish_blocked",
+          message: gate.message,
+          check: gate.check,
+        };
+      }
+      // Автор публикации — из сессии шлюза; не строка (старый шлюз, системный вызов) — публикация без автора.
+      const author =
+        typeof actorUserId === "string" && actorUserId ? { actorUserId } : {};
+      const res = await this.service.publish({
+        tenantId,
+        siteId,
+        mode,
+        ...author,
+      });
+      await this.publishCheck?.markPublished(
+        tenantId,
+        siteId,
+        gate.check?.revisionId ?? null,
+      );
+      return {
+        success: true,
+        ...res,
+        ...(gate.check ? { check: gate.check } : {}),
+      };
     } catch (e: any) {
       this.logger.error(`publish failed: ${e?.message}`, e?.stack);
+      return { success: false, message: e?.message ?? "internal_error" };
+    }
+  }
+
+  /** Проверка перед публикацией без публикации; `check: null` — магазин нынешней темы, проверять нечего. */
+  @MessagePattern("sites.publish.check")
+  async publishCheckOnly(@Payload() data: any) {
+    try {
+      const { tenantId, siteId } = data ?? {};
+      if (!tenantId || !siteId)
+        return { success: false, message: "tenantId and siteId required" };
+      if (!this.publishCheck) return { success: true, check: null };
+      return {
+        success: true,
+        check: await this.publishCheck.check(tenantId, siteId),
+      };
+    } catch (e: any) {
+      this.logger.error(`publish check failed: ${e?.message}`, e?.stack);
       return { success: false, message: e?.message ?? "internal_error" };
     }
   }
@@ -244,17 +389,42 @@ export class SitesMicroserviceController {
   @MessagePattern("sites.revisions.list")
   async listRevisions(@Payload() data: any) {
     try {
-      const { tenantId, siteId, limit } = data ?? {};
+      const { tenantId, siteId, limit, before } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
+      // R3: курсор постраничности — совместимое расширение (поле новое,
+      // старые items/лимит не меняются; без before — первая страница, как
+      // раньше). На проводе курсор — пара {createdAt, id}: голая дата на
+      // границе страниц с одинаковым createdAt пропускала бы версии.
       const res = await this.service.listRevisions(
         tenantId,
         siteId,
         limit ?? 50,
+        before
+          ? { createdAt: new Date(before.createdAt), id: before.id }
+          : undefined,
       );
       return { success: true, ...res };
     } catch (e: any) {
       this.logger.error("revisions.list failed", e);
+      return { success: false, message: e?.message ?? "internal_error" };
+    }
+  }
+
+  // R3: разница двух версий — список операций движка (content/operations).
+  @MessagePattern("sites.revisions.diff")
+  async diffRevisions(@Payload() data: any) {
+    try {
+      const { tenantId, siteId, from, to } = data ?? {};
+      if (!tenantId || !siteId || !from || !to)
+        return {
+          success: false,
+          message: "tenantId, siteId, from and to required",
+        };
+      const res = await this.service.diffRevisions(tenantId, siteId, from, to);
+      return { success: true, ...res };
+    } catch (e: any) {
+      this.logger.error("revisions.diff failed", e);
       return { success: false, message: e?.message ?? "internal_error" };
     }
   }
@@ -286,10 +456,17 @@ export class SitesMicroserviceController {
         meta,
         actorUserId,
         setCurrent,
+        // Ревизия, которую видел конструктор (контракт конструктора).
         expectedCurrentRevisionId,
+        mergeOnStale,
+        // Автор записи — только от шлюза (К1): из тела и `meta` не читается.
+        writer,
+        // Ключ от повторов (К3): повтор отдаёт сохранённый ответ.
+        idempotencyKey,
       } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
+      const labels = labelsOf(parseWriter(writer), CONSTRUCTOR_LABELS);
       const res = await this.service.createRevision({
         tenantId,
         siteId,
@@ -297,7 +474,18 @@ export class SitesMicroserviceController {
         meta,
         actorUserId,
         setCurrent,
-        expectedCurrentRevisionId,
+        // Как обойтись с устаревшей базой, решает сервис по теме магазина:
+        // nova — всегда слияние, прочие — слияние только при флаге шлюза
+        // (`content/constructor-stale-base.ts`).
+        constructorBase: {
+          seen: expectedCurrentRevisionId,
+          mergeOnStale: mergeOnStale === true,
+        },
+        // Мерчант — метки конструктора; агент — `agent/mcp`, Визи — `agent/vizi`.
+        // От автора зависит и политика слияния (`constructor-stale-base.ts`).
+        actor: labels.actor,
+        source: labels.source,
+        idempotencyKey: parseIdempotencyKey(idempotencyKey),
         // B17: внешний путь сохранения. Конструктор шлёт всю карту страниц,
         // включая досеянные сервером на чтении, — отсеиваем их здесь, иначе
         // они вмораживаются в ревизию и правки темы до них больше не доходят.
@@ -306,35 +494,82 @@ export class SitesMicroserviceController {
       return { success: true, ...res };
     } catch (e: any) {
       this.logger.error(`revisions.create failed: ${e?.message}`, e?.stack);
-      if (e?.message === "revision_conflict") {
-        return {
-          success: false,
-          code: "REVISION_CONFLICT",
-          message: "revision_conflict",
-        };
-      }
-      return { success: false, message: e?.message ?? "internal_error" };
+      return revisionWriteFailure(e);
     }
   }
 
   @MessagePattern("sites.revisions.set_current")
   async setCurrentRevision(@Payload() data: any) {
     try {
-      const { tenantId, siteId, revisionId } = data ?? {};
+      const {
+        tenantId,
+        siteId,
+        revisionId,
+        actorUserId,
+        // На проводе база отката называется expectedCurrentRevisionId (контракт шлюза).
+        expectedCurrentRevisionId: base,
+        writer,
+      } = data ?? {};
       if (!tenantId || !siteId || !revisionId)
         return {
           success: false,
           message: "tenantId, siteId and revisionId required",
         };
+      // Этап 2 (И6): откат — точная копия со сверкой текущей; сменилась —
+      // REVISION_CONFLICT (шлюз отдаст 409), ничего не записано.
+      // Домен отдаёт только факты (revisionId/restoredFrom) — success
+      // добавляет проводной слой, как у всех остальных RPC этого контроллера.
       const res = await this.service.setCurrentRevision({
         tenantId,
         siteId,
         revisionId,
+        actorUserId,
+        base,
+        writer: parseWriter(writer),
       });
-      return res;
+      return { success: true, ...res };
     } catch (e: any) {
       this.logger.error("revisions.set_current failed", e);
-      return { success: false, message: e?.message ?? "internal_error" };
+      return revisionWriteFailure(e);
+    }
+  }
+
+  /**
+   * Этап 6 Визи, Ч2: отменить записи агента с ревизии `since`, не трогая
+   * правки мерчанта (`content/undo-agent.ts`). Чьи записи — по автору от шлюза
+   * (`writer`: агент — `mcp`, Визи — `vizi`), не из тела. Ответ:
+   * `{ revisionId | null, restoredFrom, undone, kept }`.
+   */
+  @MessagePattern("sites.revisions.undo_agent")
+  async undoAgentRevisions(@Payload() data: any) {
+    try {
+      const {
+        tenantId,
+        siteId,
+        since,
+        scope,
+        actorUserId,
+        writer,
+        idempotencyKey,
+      } = data ?? {};
+      if (!tenantId || !siteId || typeof since !== "string" || !since)
+        return {
+          success: false,
+          message: "tenantId, siteId and since required",
+        };
+      const res = await this.service.undoAgentRevisions({
+        tenantId,
+        siteId,
+        since,
+        source: undoSourceOf(parseWriter(writer)),
+        scope: parseUndoScope(scope),
+        actorUserId,
+        idempotencyKey: parseIdempotencyKey(idempotencyKey),
+      });
+      return { success: true, ...res };
+    } catch (e: any) {
+      this.logger.error("revisions.undo_agent failed", e);
+      return revisionWriteFailure(e);
     }
   }
 
@@ -581,9 +816,7 @@ export class SitesMicroserviceController {
    */
   @EventPattern("site-gen.domain_ready")
   async handleDomainReady(@Payload() data: any) {
-    this.logger.log(
-      `domain_ready raw payload: ${JSON.stringify(data)}`,
-    );
+    this.logger.log(`domain_ready raw payload: ${JSON.stringify(data)}`);
     const { domainId, domainName, siteId, isExternal } = data ?? {};
     this.logger.log(
       `domain_ready parsed: domainId=${domainId}, domainName=${domainName}, siteId=${siteId}, isExternal=${isExternal}`,
@@ -595,7 +828,12 @@ export class SitesMicroserviceController {
       return;
     }
     try {
-      await this.service.switchDomain({ siteId, domainId, domainName, type: isExternal ? "external" : "purchased" });
+      await this.service.switchDomain({
+        siteId,
+        domainId,
+        domainName,
+        type: isExternal ? "external" : "purchased",
+      });
       this.logger.log(
         `domain_ready completed: site ${siteId} -> ${domainName}`,
       );
@@ -622,9 +860,7 @@ export class SitesMicroserviceController {
       wasActive: boolean;
     },
   ) {
-    this.logger.log(
-      `domain_detached raw payload: ${JSON.stringify(data)}`,
-    );
+    this.logger.log(`domain_detached raw payload: ${JSON.stringify(data)}`);
     const { domainId, name, siteId, wasActive } = data ?? {};
     if (!siteId || !domainId) {
       this.logger.warn(

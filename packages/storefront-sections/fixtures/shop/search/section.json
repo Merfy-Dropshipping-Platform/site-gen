@@ -1,0 +1,10 @@
+{
+  "sdk": 1,
+  "name": "search",
+  "kind": "section",
+  "title": "Поиск",
+  "role": "search",
+  "wrapper": [],
+  "uses": ["shop", "search"],
+  "settings": []
+}

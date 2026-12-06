@@ -1,0 +1,42 @@
+{
+  "$schema": "./scenario.schema.json",
+  "id": "samples-present",
+  "title": "Образцы на месте",
+  "since": "задача 1",
+  "open": "/theme-stand",
+  "steps": [],
+  "expect": [
+    { "kind": "tokens-present", "set": "base" },
+    {
+      "kind": "sections-present",
+      "ids": [
+        "logo",
+        "schemes",
+        "type-scale",
+        "radii-spacing",
+        "shadows",
+        "controls",
+        "price",
+        "product-card",
+        "socials",
+        "cart",
+        "cookie-banner",
+        "headings",
+        "states",
+        "surfaces",
+        "choices"
+      ]
+    },
+    { "kind": "fonts-loaded" },
+    { "kind": "no-errors" },
+    { "kind": "no-globals" }
+  ],
+  "eyes": [
+    "схемы читаются",
+    "кнопки видны во всех схемах",
+    "есть образцы логотипа (имя магазина), карточки товара, корзины-шторки и баннера cookie",
+    "заголовки — шрифтом заголовков, крупные строки не налезают друг на друга",
+    "кнопки под курсором, поле в фокусе и поле с ошибкой отличаются от обычных",
+    "подложки, всплывающее окно и фото — со своими скруглениями и рамками; подписи выборов совпадают с настройками темы"
+  ]
+}

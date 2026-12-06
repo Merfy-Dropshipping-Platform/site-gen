@@ -1,0 +1,221 @@
+{
+  "sdk": 1,
+  "name": "header",
+  "kind": "section",
+  "title": "Шапка",
+  "groups": [
+    "header"
+  ],
+  "limit": 1,
+  "removable": false,
+  "uses": [
+    "theme",
+    "shop",
+    "cart",
+    "favorites",
+    "customer"
+  ],
+  "themeSettings": [
+    "wishlist-enabled"
+  ],
+  "wrapper": [
+    "scheme",
+    "padding",
+    "sticky"
+  ],
+  "wrapperSpec": {
+    "padding": { "default": { "top": 8, "bottom": 8 }, "max": 64, "step": 4 }
+  },
+  "names": {
+    "announcement": {
+      "kinds": [
+        "text"
+      ],
+      "label": "Объявление",
+      "about": "Строка объявления над шапкой: доставка, акция; пусто — строки нет",
+      "asks": [
+        "объявление",
+        "промо",
+        "полоса над шапкой",
+        "бегущая строка",
+        "announcement",
+        "promo bar"
+      ]
+    }
+  },
+  "settings": [
+    {
+      "id": "logo-position",
+      "label": "Положение логотипа",
+      "setting": {
+        "kind": "select",
+        "default": "top-left",
+        "options": [
+          {
+            "value": "top-left",
+            "label": "Сверху слева"
+          },
+          {
+            "value": "top-center",
+            "label": "Сверху в центре"
+          },
+          {
+            "value": "center-left",
+            "label": "Слева"
+          },
+          {
+            "value": "center-absolute",
+            "label": "По центру"
+          }
+        ]
+      }
+    },
+    {
+      "wrapper": "sticky"
+    },
+    {
+      "wrapper": "scheme"
+    },
+    {
+      "wrapper": "padding"
+    },
+    {
+      "id": "color-scheme",
+      "label": "Цветовая схема меню",
+      "setting": {
+        "kind": "color-scheme",
+        "default": ""
+      }
+    },
+    {
+      "id": "menu-type",
+      "label": "Тип меню",
+      "setting": {
+        "kind": "select",
+        "default": "dropdown",
+        "options": [
+          {
+            "value": "sidebar",
+            "label": "Боковое"
+          },
+          {
+            "value": "dropdown",
+            "label": "Выпадающее"
+          },
+          {
+            "value": "mega-menu",
+            "label": "Расширенное"
+          }
+        ]
+      }
+    },
+    {
+      "id": "menu",
+      "label": "Изменить пункты меню",
+      "setting": {
+        "kind": "menu",
+        "default": "main"
+      }
+    },
+    {
+      "id": "active-link",
+      "label": "Активный пункт меню",
+      "section": "Вид",
+      "setting": {
+        "kind": "select",
+        "default": "color",
+        "options": [
+          {
+            "value": "color",
+            "label": "Цветом"
+          },
+          {
+            "value": "underline",
+            "label": "Подчёркиванием"
+          }
+        ]
+      }
+    },
+    {
+      "id": "capitals",
+      "label": "Заглавные буквы",
+      "setting": {
+        "kind": "select",
+        "default": "logo",
+        "options": [
+          {
+            "value": "none",
+            "label": "Нет"
+          },
+          {
+            "value": "logo",
+            "label": "Логотип"
+          },
+          {
+            "value": "all",
+            "label": "Логотип и меню"
+          }
+        ]
+      }
+    },
+    {
+      "id": "announcement",
+      "label": "Текст",
+      "section": "Объявление",
+      "setting": {
+        "kind": "text",
+        "default": "",
+        "ai": "description"
+      }
+    },
+    {
+      "id": "link",
+      "label": "Ссылка",
+      "setting": {
+        "kind": "url",
+        "default": ""
+      }
+    }
+  ],
+  "blocks": {
+    "search": {
+      "title": "Поиск",
+      "limit": 1,
+      "settings": []
+    },
+    "wishlist": {
+      "title": "Избранное",
+      "limit": 1,
+      "settings": []
+    },
+    "cart": {
+      "title": "Корзина",
+      "addTitle": "корзину",
+      "limit": 1,
+      "settings": []
+    },
+    "profile": {
+      "title": "Профиль",
+      "limit": 1,
+      "settings": []
+    }
+  },
+  "defaultBlocks": [
+    {
+      "type": "search",
+      "settings": {}
+    },
+    {
+      "type": "wishlist",
+      "settings": {}
+    },
+    {
+      "type": "cart",
+      "settings": {}
+    },
+    {
+      "type": "profile",
+      "settings": {}
+    }
+  ]
+}

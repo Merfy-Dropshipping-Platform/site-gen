@@ -1,0 +1,11 @@
+---
+// «Спасибо за заказ» (базовые секции, 03.11): страница из секций роли checkout-result, как корзина, — тот же ShopPage,
+// что у [...slug]. Адрес страницы считает сборщик — канонический адрес в head; другой адрес — 404.
+import ShopPage from "../ShopPage.astro";
+
+const page = Astro.locals.merfy;
+if (page === undefined) throw new Error("Страницу магазина рендерит только сборщик: нет Astro.locals.merfy");
+if (new URL(page.head.canonical).pathname !== "/checkout-result") return new Response(null, { status: 404 });
+---
+
+<ShopPage />

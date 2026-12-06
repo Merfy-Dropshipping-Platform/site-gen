@@ -207,7 +207,8 @@ const dadataToken = "";
       });
       // Резолвим из каталога ДО показа → первый кадр сводки актуальный (цена/наличие),
       // без мелькания старой цены. Fallback — обычный setLocalItems.
-      if (cs.setLocalItemsReconciled) cs.setLocalItemsReconciled(display, "/data/products.json");
+      var loaded = null;
+      if (cs.setLocalItemsReconciled) loaded = cs.setLocalItemsReconciled(display, "/data/products.json");
       else if (cs.setLocalItems) cs.setLocalItems(display);
       else if (cs.init) cs.init();
 
@@ -217,13 +218,15 @@ const dadataToken = "";
       // создаёт серверную корзину из локальных items, кладёт серверные items
       // (с подарком) в state и шлёт cart:updated → сводка/итоги перерисуются.
       // Локальный рендер уже на экране — это второй проход, не теряем first-paint.
-      // debounce: уступаем место мгновенному рендеру и не воюем с apply-промокода
-      // (in-flight guard в syncToServer дедуплицирует параллельные синки).
+      // Синк — ПОСЛЕ загрузки позиций из каталога (не по таймеру): при медленном
+      // products.json таймер успевал раньше и на сервер уходила пустая корзина —
+      // «Добавьте товар в корзину», оплатить нельзя. Параллельные синки (apply
+      // промокода, сабмит) дедуплицирует in-flight guard в syncToServer.
       if (display.length && cs.syncToServer) {
-        setTimeout(function () {
-          try { cs.syncToServer({ notify: true }).catch(function () {}); }
-          catch (e) { /* сеть/корзина недоступны — остаёмся на локальном рендере */ }
-        }, 250);
+        Promise.resolve(loaded)
+          .catch(function () {})
+          .then(function () { return cs.syncToServer({ notify: true }); })
+          .catch(function () { /* сеть/корзина недоступны — остаёмся на локальном рендере */ });
       }
     });
   </script>

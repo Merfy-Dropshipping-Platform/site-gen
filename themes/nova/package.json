@@ -1,0 +1,19 @@
+{
+  "name": "nova-theme",
+  "type": "module",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "build": "astro build",
+    "preview": "astro preview",
+    "stand": "MERFY_THEME_STAND=1 PUBLIC_MERFY_API_URL=http://localhost:4321/api astro build && astro preview --port 4321",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/node": "11.1.8",
+    "@astrojs/sitemap": "3.7.4",
+    "@tailwindcss/vite": "4.3.3",
+    "astro": "7.4.0",
+    "tailwindcss": "4.3.3"
+  }
+}

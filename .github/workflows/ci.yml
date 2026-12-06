@@ -17,10 +17,13 @@ permissions:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    # Образ закреплён (17.11): ubuntu-latest стал Ubuntu 26.04, и Playwright не ставит на него Chromium
+    # («Playwright does not support chromium on ubuntu26.04-x64») — шаг «Chromium для тестов stand-check» падал до
+    # тестов у каждого PR. Вернуть ubuntu-latest — когда Playwright пакетов поддержит 26.04.
+    runs-on: ubuntu-24.04
     # Без лимита зависший шаг доживает до общего потолка в шесть часов, и
     # гейт не даёт ни зелёного, ни красного — прод в это время выкатить нечем.
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:17-alpine
@@ -47,7 +50,7 @@ jobs:
       - name: Setup Node.js (LTS)
         uses: actions/setup-node@v4
         with:
-          node-version: "22.19.0"
+          node-version: "22.23.3"
           cache: "pnpm"
           cache-dependency-path: pnpm-lock.yaml
 
@@ -62,6 +65,34 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Chromium для тестов stand-check
+        run: pnpm --dir packages/stand-check exec playwright install --with-deps chromium
+
+      # Тесты storefront-builder рисуют nova её серверной сборкой (themes/nova/dist-renderer). У темы свои зависимости
+      # вне workspace — их ставит build:themes, а здесь он ещё не шёл.
+      - name: Рисовальщик nova для тестов сборщика
+        run: |
+          pnpm --dir themes/nova install --ignore-workspace --frozen-lockfile
+          pnpm --filter @merfy/storefront-builder renderer
+
+      # Процессы рендера и проверки секций (блок 2 «Секций и SDK»): на сервере их запускает Node 26 из образа сборщика —
+      # под --permission сеть закрыта только с 25-й версии. Тесты пакетов — тем же Node 26: SECTION_RENDER_NODE.
+      - name: Node 26 для процессов рендера секций
+        run: |
+          curl -fsSL -o /tmp/node26.tar.xz https://nodejs.org/dist/v26.12.0/node-v26.12.0-linux-x64.tar.xz
+          echo "fd47865ecd6391ebb431fc815e01b9135bf83ded5cf373247e9331e196b7aded  /tmp/node26.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/node26
+          tar -xJf /tmp/node26.tar.xz -C /tmp/node26 --strip-components=1
+          /tmp/node26/bin/node --version
+          echo "SECTION_RENDER_NODE=/tmp/node26/bin/node" >> "$GITHUB_ENV"
+
+      - name: Тесты пакетов этапа
+        run: |
+          for package in tokens storefront-config storefront-build storefront-storage storefront-builder stand-check storefront-shell storefront-sections sdk-docs; do
+            echo "### $package"
+            pnpm --dir "packages/$package" test
+          done
 
       - name: Prepare environment variables
         run: |
@@ -116,6 +147,26 @@ jobs:
       # 14 файлов, 116 проверок, ~4 c.
       - name: Тесты миграций ревизий
         run: pnpm exec jest --runInBand src/utils/__tests__/
+
+      # Порт контента и безопасная запись ревизий (этап 2): движок операций
+      # (генеративно на золотых документах пяти тем), запись с базой и
+      # слиянием, «две вкладки», страница из кабинета во время автосейва,
+      # откат со сверкой, публикация не откатывает автосейв, сторожа «одна
+      # дверь» на чтение и на запись (запись в site_revision и перестановка
+      # указателя текущей ревизии мимо порта — красный). Раньше ни один из
+      # этих наборов CI не гонял — сторож, которого не запускают, ничего не
+      # сторожит. Артефакты тем не нужны, ~30 с.
+      - name: Тесты порта контента и записи ревизий
+        run: >-
+          pnpm exec jest --runInBand
+          src/content
+          src/__tests__/revision-save-merge.spec.ts
+          src/__tests__/revision-rollback.spec.ts
+          src/__tests__/pages-service-through-port.spec.ts
+          src/__tests__/publish-keeps-concurrent-save.spec.ts
+          src/__tests__/revision-create-cas.spec.ts
+          src/__tests__/pages-service-delete.spec.ts
+          src/pages/pages.service.update.spec.ts
 
       # Корневые адреса превью получают префикс `/__theme/<тема>` ОДИН раз.
       # Регулярку делят сборка шелла темы, пересадка блоков и хром превью;
@@ -191,6 +242,57 @@ jobs:
           pnpm exec jest --config jest.config.ts --runInBand
           '__tests__/(astro-inline-script-helper\.test|account-order-delivery\.coverage\.dom\.test|order-confirmation-delivery\.coverage\.dom\.test|checkout-(contact|delivery|submit|payment)-[^/]*\.dom\.test)\.ts$'
 
+      # Копия пакета форм в theme-base: руками не правят (хеш из VERSION.json), версия 0.2.0,
+      # общий набор случаев validateV2 проходит на копии так же, как в самом пакете.
+      - name: Копия @merfy/forms в theme-base
+        working-directory: packages/theme-base
+        run: pnpm exec jest --config jest.config.ts --runInBand __tests__/forms-vendor.test.ts
+
+      # Форма расширения вместо кнопки покупки на странице товара (спека 120, задача 5.1):
+      # чистые функции, поведение в jsdom и сторож строки рантайма для темы (строку делает
+      # scripts/build-purchase-runtime.mjs — отстала от модуля, тест краснеет).
+      - name: Форма расширения на странице товара (theme-base)
+        working-directory: packages/theme-base
+        run: pnpm exec jest --config jest.config.ts --runInBand __tests__/extension-purchase
+
+      # Флаг features.extensionPurchase → проп секции «Товар»: включён только у flux.
+      - name: Форма расширения на странице товара (флаг темы)
+        run: pnpm exec jest --runInBand src/themes/__tests__/extension-purchase-product-flag.spec.ts
+
+      # Записи расширений в «Моих заказах» и страница записи (спека 120, задача 5.4):
+      # чистые функции, поведение в jsdom, сторож строки рантайма для секции «Заказы»
+      # (строку делает scripts/build-orders-runtime.mjs) и переход `next` после входа.
+      - name: Записи расширений в «Моих заказах» (theme-base)
+        working-directory: packages/theme-base
+        run: pnpm exec jest --config jest.config.ts --runInBand __tests__/extension-orders __tests__/next-path
+
+      # Этап 3 «Магазин одной командой» (src/store/): сага рождения и её
+      # доводчик, команды CreateStore/SetTheme, каталог тем, регистрация через
+      # команду под флагом `newLogic` (без флага и cron «без магазина» — старый
+      # путь). src/__tests__/ целиком CI не гоняет —
+      # поэтому файлы перечислены явно. store.pg.spec.ts идёт на сервисном
+      # Postgres этой джобы, в отдельной эфемерной базе sites_stage3_test: тест
+      # сам её создаёт и накатывает миграции, а к базе без «test» в имени не
+      # подключается вовсе (support/test-database.ts). Без
+      # SITES_TEST_DATABASE_URL набор пропускается с предупреждением.
+      - name: Этап 3 — команды магазина, сага рождения, каталог тем
+        env:
+          SITES_TEST_DATABASE_URL: postgresql://postgres:postgres123@localhost:5432/sites_stage3_test
+        run: >-
+          pnpm exec jest --runInBand
+          src/store
+          src/__tests__/provisioning-saga-bridge.spec.ts
+          src/__tests__/record-theme-choice.spec.ts
+          src/__tests__/themes-list-catalog.spec.ts
+          src/__tests__/site-create-theme.characterization.spec.ts
+          src/billing
+          src/user
+          src/scheduler/site-provisioning.missing-store.spec.ts
+          src/scheduler/site-provisioning.can-create.spec.ts
+          src/modules/theme-preset/theme-catalog-seed.spec.ts
+          src/pages
+          src/design
+
       # Публикации и блоги (контракт «Публикации», 20.10.2026): правила адресов,
       # анонса и статусов, коды ошибок RPC, сервисы на Postgres и миграция 0027
       # «категории → блоги» на копии схемы (своя база …_blogs_mig, пересоздаётся).
@@ -219,7 +321,7 @@ jobs:
 
   satin-structural-conformance:
     needs: satin-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Без лимита зависший шаг доживает до общего потолка в шесть часов, и
     # гейт не даёт ни зелёного, ни красного — прод в это время выкатить
     # нечем (см. также b20-ci-speed, 470142b1).
@@ -338,6 +440,11 @@ jobs:
       # сторожит, что послабление превью не сняло защиту витрины.
       - if: false
         run: pnpm test:account-preview-body
+      # Спека 120, задача 5.4 (flux): секция «Заказы» несёт рантайм записей
+      # расширений, страница записи /account/entry, вход по `next`, страниц
+      # первой версии нет. Рендерит собранную секцию — нужен build:theme-sections.
+      - if: false
+        run: pnpm exec jest --runInBand src/themes/__tests__/extension-orders-flux.spec.ts
       # Секция «Вход» (владелец 14.09): у страницы /login появилось собственное
       # тело — magic-link форма темы, — и в панели РОВНО ЧЕТЫРЕ параметра:
       # «Заголовок», «Текст», «Цветовая схема», «Отступы». panel-canon сторожит
@@ -2090,7 +2197,7 @@ jobs:
   # Результат (dist/) уходит вниз по прогону артефактом satin-dist, который
   # скачивают обе джобы ниже (needs: satin-build).
   satin-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -2172,6 +2279,13 @@ jobs:
         run: pnpm build:theme-sections:all
       - if: steps.dist-cache.outputs.cache-hit != 'true'
         run: pnpm build:preview-tailwind
+      # Боевой источник значений по умолчанию панели (этап 2, запись с базой
+      # отличает по ним автозначения конструктора от правок): в jest
+      # контроллер артефактов блоков не видит, поэтому проверяем здесь, на
+      # собранном dist — getPuckConfig отдаёт defaultProps секции Hero для
+      # всех тем. Без условия: dist есть и при сборке, и из кэша.
+      - name: Дымовая проверка значений по умолчанию панели на собранном dist
+        run: node scripts/smoke-panel-defaults.mjs
       # include-hidden-files: true — ОБЯЗАТЕЛЕН. По умолчанию (false)
       # actions/upload-artifact молча вырезает из архива любой путь с
       # dot-компонентом — themes/satin/.astro целиком, без единого
@@ -2209,7 +2323,7 @@ jobs:
   # уберёт шаг, изменит его текст или переставит команды местами.
   satin-dictated-conformance:
     needs: satin-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -2288,6 +2402,72 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Тексты документации витринного SDK (packages/sdk-docs/generated) → MinIO, бакет merfy-docs
+  # (раздел «Документация», З2). Только на пуш в dev и только если пуш менял packages/sdk-docs/**.
+  # Нет секретов DOCS_S3_ENDPOINT / DOCS_S3_ACCESS_KEY / DOCS_S3_SECRET_KEY — шаг пропускается, CI не падает.
+  # Свежесть generated/ проверяет тест пакета в build-and-test, а эта джоба идёт после него.
+  publish-sdk-docs:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Нужна история до предыдущего коммита ветки: по ней видно, менялся ли packages/sdk-docs.
+          fetch-depth: 0
+
+      - name: Менялся ли packages/sdk-docs и есть ли ключи хранилища
+        id: gate
+        env:
+          BEFORE: ${{ github.event.before }}
+          DOCS_S3_ENDPOINT: ${{ secrets.DOCS_S3_ENDPOINT }}
+          DOCS_S3_ACCESS_KEY: ${{ secrets.DOCS_S3_ACCESS_KEY }}
+          DOCS_S3_SECRET_KEY: ${{ secrets.DOCS_S3_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+            || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            echo "предыдущий коммит ветки неизвестен — считаю, что документация менялась"
+          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- packages/sdk-docs; then
+            echo "packages/sdk-docs в этом пуше не менялся — выгрузка не нужна"
+            run=false
+          fi
+          if [ "$run" = true ] && { [ -z "$DOCS_S3_ENDPOINT" ] || [ -z "$DOCS_S3_ACCESS_KEY" ] || [ -z "$DOCS_S3_SECRET_KEY" ]; }; then
+            echo "::notice::секреты DOCS_S3_ENDPOINT / DOCS_S3_ACCESS_KEY / DOCS_S3_SECRET_KEY не заданы — выгрузка документации пропущена"
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v3
+        if: steps.gate.outputs.run == 'true'
+        with:
+          version: 10.14.0
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          node-version: "22.23.3"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.gate.outputs.run == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN || github.token }}
+        run: |
+          pnpm config set "//npm.pkg.github.com/:_authToken" "$NODE_AUTH_TOKEN" --location=user
+          pnpm install --frozen-lockfile
+
+      - name: Выгрузить документацию витринного SDK в MinIO
+        if: steps.gate.outputs.run == 'true'
+        env:
+          DOCS_S3_ENDPOINT: ${{ secrets.DOCS_S3_ENDPOINT }}
+          DOCS_S3_ACCESS_KEY: ${{ secrets.DOCS_S3_ACCESS_KEY }}
+          DOCS_S3_SECRET_KEY: ${{ secrets.DOCS_S3_SECRET_KEY }}
+        run: pnpm --dir packages/sdk-docs docs:publish
+
   deploy-to-coolify:
     # Прод живёт на ветке production (spec 116, 26.09.2026). main выкатывается в dev вебхуком
     # Coolify сам; ручной вызов /deploy на main дал бы дубль в очереди.
@@ -2297,7 +2477,7 @@ jobs:
       - satin-build
       - satin-structural-conformance
       - satin-dictated-conformance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Deploy through the Coolify API
         # Вебхуком нельзя: при выключенном автодеплое Coolify его игнорирует, а

@@ -1,0 +1,12 @@
+{
+  "sdk": 1,
+  "name": "wishlist",
+  "kind": "section",
+  "title": "Избранное",
+  "groups": ["page"],
+  "limit": 1,
+  "uses": ["favorites"],
+  "wrapper": ["padding", "scheme"],
+  "wrapperSpec": { "padding": { "default": { "top": 80, "bottom": 80 } } },
+  "settings": [{ "wrapper": "padding" }, { "wrapper": "scheme" }]
+}

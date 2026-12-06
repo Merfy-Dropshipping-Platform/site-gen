@@ -1,0 +1,3 @@
+{
+  "core": ["cart", "consent", "customer", "favorites"]
+}

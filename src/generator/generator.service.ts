@@ -8,7 +8,7 @@
  *
  * Pipeline mode emits progress events via RabbitMQ and tracks build status in site_build table.
  */
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
 import * as path from "path";
 import * as fs from "fs/promises";
@@ -20,6 +20,11 @@ import { PG_CONNECTION, PRODUCT_RMQ_SERVICE, BILLING_RMQ_SERVICE } from "../cons
 import * as schema from "../db/schema";
 import { buildWithAstro } from "./astro.builder";
 import { S3StorageService } from "../storage/s3.service";
+import {
+  StoreContentService,
+  resolveStoreContent,
+} from "../content/store-content.service";
+import type { StoreContent } from "../content/store-content.port";
 import {
   assertPipelineModeForTheme,
   bareThemeName,
@@ -39,6 +44,15 @@ import {
   type ThemeSettingsGroup,
   type ThemeColorScheme,
 } from "./theme-bridge";
+import { StorefrontHandoff } from "../storefront-handoff/storefront-handoff.service";
+
+// Ответ build() для магазина новой темы: сборку ведёт сборщик витрин (блок 6),
+// артефакта старого конвейера нет.
+export const HANDED_OFF_BUILD = {
+  buildId: "storefront-builder",
+  revisionId: "",
+  artifactUrl: "",
+} as const;
 
 interface ProductData {
   id: string;
@@ -61,7 +75,24 @@ export class SiteGeneratorService {
     @Inject(BILLING_RMQ_SERVICE)
     private readonly billingClient: ClientProxy,
     private readonly s3: S3StorageService,
+    // Легаси-генератор — содержимое ревизии только через
+    // порт. Optional — тот же приём, что в SitesDomainService: тесты,
+    // собирающие сервис напрямую, не обязаны его передавать.
+    @Optional()
+    private readonly injectedStoreContent?: StoreContentService,
+    // Optional — по той же причине: магазины новой темы отдаются сборщику.
+    @Optional()
+    private readonly handoff?: StorefrontHandoff,
   ) {}
+
+  private storeContentInstance?: StoreContent;
+
+  private get storeContent(): StoreContent {
+    return (this.storeContentInstance ??= resolveStoreContent(
+      this.injectedStoreContent,
+      this.db,
+    ));
+  }
 
   /**
    * Получить товары для сайта: сначала RPC из product-service, затем fallback на site_product.
@@ -131,6 +162,10 @@ export class SiteGeneratorService {
     mode?: "draft" | "production";
     templateOverride?: string; // Force specific template (e.g., 'rose')
   }) {
+    // Магазин новой темы собирает сборщик витрин (блок 6), не старый конвейер.
+    if (await this.handoff?.handOff(params.siteId, "generator.build")) {
+      return { ...HANDED_OFF_BUILD };
+    }
     // Check if new pipeline is enabled
     const pipelineEnabled =
       (process.env.BUILD_PIPELINE_ENABLED ?? "false").toLowerCase() === "true";
@@ -284,19 +319,20 @@ export class SiteGeneratorService {
       pipelineEnabled,
     );
 
+    const genSite = {
+      themeId: siteRow?.themeId ?? null,
+      publicUrl: siteRow?.publicUrl ?? null,
+      currentRevisionId: siteRow?.currentRevisionId ?? null,
+    };
     if (siteRow?.currentRevisionId) {
-      // Проверяем, что ревизия существует
-      const [rev] = await this.db
-        .select({ id: schema.siteRevision.id })
-        .from(schema.siteRevision)
-        .where(
-          and(
-            eq(schema.siteRevision.id, siteRow.currentRevisionId),
-            eq(schema.siteRevision.siteId, params.siteId),
-          ),
-        );
-      if (rev) {
-        revisionId = rev.id;
+      // Проверяем, что ревизия существует — конверт (без .data), дешёвая проверка.
+      const envelope = await this.storeContent.envelopeOrNull(
+        params.siteId,
+        siteRow.currentRevisionId,
+        { site: genSite },
+      );
+      if (envelope) {
+        revisionId = envelope.id;
       }
     }
 
@@ -312,14 +348,17 @@ export class SiteGeneratorService {
       } catch (e) {
         this.logger.warn(`Failed to load default content: ${e instanceof Error ? e.message : e}`);
       }
-      revisionId = randomUUID();
-      await this.db.insert(schema.siteRevision).values({
-        id: revisionId,
-        siteId: params.siteId,
-        data,
+      // Вставка вслепую, БЕЗ setCurrent — как и раньше: эта ревизия не
+      // становится текущей у магазина, её id просто уходит в site_build
+      // (см. вызов ниже).
+      const saved = await this.storeContent.save(params.siteId, {
+        mode: "blind",
+        document: data,
+        tenantId: params.tenantId,
         meta: { ...(data?.meta ?? {}), mode: params.mode ?? "draft" },
-        createdAt: now,
+        site: genSite,
       });
+      revisionId = saved.version;
     }
 
     // queued
@@ -383,18 +422,19 @@ export class SiteGeneratorService {
           workingDir,
           outDir: artifactsDir,
           outFileName: `${buildId}.zip`,
-          // Для Astro потребуются данные; если брали ревизию, можно вычитать её
-          data: (await this.db
-            .select({
-              data: schema.siteRevision.data,
-              meta: schema.siteRevision.meta,
-            })
-            .from(schema.siteRevision)
-            .where(eq(schema.siteRevision.id, revisionId))
-            .then((r) => ({
-              ...(r[0]?.data ?? {}),
-              meta: r[0]?.meta ?? {},
-            }))) as any,
+          // Для Astro потребуются данные; если брали ревизию, можно вычитать её.
+          // Сырое содержимое (без миграций/досева) — как и раньше; конверт
+          // (meta) — отдельно, тем же приёмом, что build.service.ts.stageMerge.
+          // `loadOrNull`, не голый `.catch(() =>
+          // null)` — тот гасил бы и сбой базы, а не только «ревизии нет», и Astro
+          // собрался бы с пустыми данными вместо явного падения сборки.
+          data: (await Promise.all([
+            this.storeContent.loadOrNull(params.siteId, { revisionId, site: genSite, asStored: true }),
+            this.storeContent.envelopeOrNull(params.siteId, revisionId, { site: genSite }),
+          ]).then(([loaded, envelope]) => ({
+            ...((loaded?.document as Record<string, unknown>) ?? {}),
+            meta: envelope?.meta ?? {},
+          }))) as any,
           theme: params.templateOverride ?? siteRow?.templateId ?? "default",
           products,
           tenantId: params.siteId, // shopId для checkout (site ID, не org ID)

@@ -56,6 +56,7 @@ const schemeClass = schemeClassOf(colorScheme);
     var state = {
       deliveryMethod: null,
       paymentMethod: 'bank_card',
+      paymentUnavailable: false,
       submitting: false,
       discountCents: 0,
       // PR-19 — скидка точки расширений «Оформление заказа» (см.
@@ -69,6 +70,13 @@ const schemeClass = schemeClassOf(colorScheme);
     }
     function getShopId() {
       return (window.__MERFY_CONFIG__ && window.__MERFY_CONFIG__.shopId) || '';
+    }
+    // Оплата предложения расширения (`/checkout?offer=<токен>`, spec 120 Б10):
+    // позиции — из предложения (только чтение), оформление — на /pay/<токен>/offer/*,
+    // корзина покупателя не нужна и не трогается. Состояние ведёт
+    // runtime/checkout-offer.ts (window.__merfyOffer); вне режима — null.
+    function offerMode() {
+      return window.__merfyOffer || null;
     }
     // Настройки чекаута инжектятся в __MERFY_CONFIG__.checkout ПОСЛЕ блоков
     // (producer в checkout.astro диспатчит checkout:config-ready). Читаем лениво
@@ -111,6 +119,8 @@ const schemeClass = schemeClassOf(colorScheme);
     function getCartItems() {
       var items = (window.cartStore && typeof window.cartStore.getItems === 'function') ? window.cartStore.getItems() : [];
       if (items && items.length) return items;
+      // Предложение: позиции только его — локальная корзина покупателя не подмешивается.
+      if (offerMode()) return [];
       var prefixes = ['flux', 'rose', 'vanilla', 'bloom', 'satin'];
       for (var i = 0; i < prefixes.length; i++) {
         try {
@@ -131,6 +141,20 @@ const schemeClass = schemeClassOf(colorScheme);
         } catch (e) {}
       }
       return [];
+    }
+    // Проверка «товар продаётся формой, а не корзиной» (runtime/checkout-request-items.ts, Б16):
+    // пока она идёт (не дольше 3 с), оплата не нажимается; найденные товары уже
+    // убраны из корзины, а сообщение о них стоит над составом заказа.
+    function requestLines() {
+      return window.__merfyCheckoutLines || null;
+    }
+    function checkingLines() {
+      var l = requestLines();
+      return !!(l && l.checking);
+    }
+    function hasRequestNotices() {
+      var l = requestLines();
+      return !!(l && l.notices && l.notices.length);
     }
     function getSubtotalCents() {
       var items = getCartItems();
@@ -212,19 +236,28 @@ const schemeClass = schemeClassOf(colorScheme);
 
     function canSubmit() {
       if (state.submitting) return false;
+      if (checkingLines()) return false;
       var items = getCartItems();
       if (items.length === 0) return false;
       if (!getShopId()) return false;
+
+      var offer = offerMode();
+      // Предложение ещё не загрузилось (или не загрузилось вовсе) — оформлять нечего.
+      if (offer && !offer.loaded) return false;
 
       // Блок 1 backstop: на магазине с requireCustomerAuth гость (нет токена) не
       // может оформить — кнопка disabled. Основной барьер — Gate A на загрузке
       // /checkout + серверный 403; это дублирующий клиентский гейт (напр. токен
       // потерян посреди сессии). Fail-open: без флага условие не срабатывает.
-      if (getRequireCustomerAuth() && !getAuthToken()) return false;
+      // Предложение регистрацию не требует: доступ даёт токен ссылки.
+      if (!offer && getRequireCustomerAuth() && !getAuthToken()) return false;
 
       // Контакт: email обязателен всегда; телефон — только когда режим не 'email'.
+      // Предложение: телефон обязателен, пока нужна физическая доставка (перевозчику
+      // нужен получатель с телефоном), почту выставляет заказ.
       if (!getField('email')) return false;
-      if (getContactMethod() !== 'email' && !getField('phone')) return false;
+      var phoneRequired = offer ? getAddressRequired() : getContactMethod() !== 'email';
+      if (phoneRequired && !getField('phone')) return false;
 
       // Имя: требуем заполненности ВИДИМЫХ полей согласно customerNameMode.
       // CheckoutDeliveryForm рендерит ЛИБО split-поля (firstName+lastName), ЛИБО одно
@@ -246,22 +279,28 @@ const schemeClass = schemeClassOf(colorScheme);
       // гейт пропускает этот случай без выбора метода.
       if (getAddressRequired()) {
         if (!state.deliveryMethod) return false;
-        var dt = state.deliveryMethod.type;
-        // Самовывоз (self_pickup) и CDEK-ПВЗ (cdek_pickup) адрес-независимы — город/улица
-        // не нужны (зеркало серверного «не-курьер»: адрес требуют только курьерские типы).
-        var isPickup = (dt === 'self_pickup' || dt === 'cdek_pickup');
+        var dm = state.deliveryMethod;
+        // Самовывоз (self_pickup) и пункт выдачи ЛЮБОГО перевозчика
+        // (requiresPickupPoint — признак из расчёта, не имя перевозчика)
+        // адрес-независимы — город/улица не нужны (зеркало серверного
+        // «не-курьер»: адрес требуют только курьерские типы).
+        var isPickup = (dm.type === 'self_pickup' || dm.requiresPickupPoint);
         var addr = getAddressParts();
         if (!isPickup && (!getField('city') || !addr.street)) return false;
-        // CDEK самовывоз (ПВЗ/постамат) требует выбранного пункта — иначе СДЭК
-        // отклонит отправление уже ПОСЛЕ оплаты (нет delivery_point). Тип именно
-        // 'cdek_pickup' (как в CheckoutDeliveryMethod), не 'cdek_pvz'.
-        if (dt === 'cdek_pickup' && !state.deliveryMethod.pickupPointCode) return false;
-        // Курьер/до двери (cdek_door): «Дом» обязателен — иначе CDEK получит адрес
-        // без номера дома (doorAddress = только улица) → реджект/недоставка после оплаты.
-        if (dt === 'cdek_door' && !addr.building) return false;
+        // Пункт выдачи перевозчика требует выбранной точки — иначе перевозчик
+        // отклонит отправление уже ПОСЛЕ оплаты (нет delivery_point).
+        if (dm.requiresPickupPoint && !dm.pickupPointCode) return false;
+        // Курьер до двери (mode:'door', любой перевозчик): «Дом» обязателен —
+        // иначе перевозчик получит адрес без номера дома (doorAddress = только
+        // улица) → реджект/недоставка после оплаты.
+        if (dm.carrier && dm.mode === 'door' && !addr.building) return false;
       }
 
       if (!state.paymentMethod) return false;
+      // Действующий список способов оплаты пуст (billing: «Оплата сейчас
+      // недоступна») — оплатить нечем. Только явный пустой список; «нет данных»
+      // (сеть, ошибка) флаг не ставит.
+      if (state.paymentUnavailable) return false;
       return true;
     }
 
@@ -276,7 +315,13 @@ const schemeClass = schemeClassOf(colorScheme);
     // DOM-атрибута disabled — покупатель на живом сайте не может отправить
     // пустой заказ, даже если бы кто-то снял disabled в devtools.
     function refresh() {
-      var label = buttonText.replace('{total}', fmtRub(getTotalCents()));
+      // Пустая корзина (покупатель ушёл со всем, либо проверка товаров расширения
+      // убрала строки): суммы нет — прочерк, как до загрузки корзины, а не «0₽».
+      var emptyCart = !offerMode() && getCartItems().length === 0;
+      // В корзине остались только товары, проданные формой: вместо «Оплатить —» кнопки нет,
+      // объяснение со ссылкой на товар стоит над составом заказа.
+      button.style.display = emptyCart && hasRequestNotices() ? 'none' : '';
+      var label = buttonText.replace('{total}', emptyCart ? '—' : fmtRub(getTotalCents()));
       button.textContent = state.submitting ? loadingText : label;
       var inIframe = window.parent && window.parent !== window;
       button.disabled = inIframe ? false : !canSubmit();
@@ -284,16 +329,27 @@ const schemeClass = schemeClassOf(colorScheme);
       // (магазин с requireCustomerAuth, у гостя нет токена). Пишем только этот
       // кейс, чтобы не затирать реальную ошибку сабмита (гость до неё не доходит —
       // Gate A/B разворачивают на /login). Вход — по ссылке ИЛИ коду из письма.
-      if (!state.submitting && getRequireCustomerAuth() && !getAuthToken()) {
+      if (!state.submitting && !offerMode() && getRequireCustomerAuth() && !getAuthToken()) {
         showError('Войдите в аккаунт по ссылке или коду из письма, чтобы оформить заказ.');
       }
     }
 
     document.addEventListener('cart:updated', refresh);
+    // Проверка товаров, проданных формой, началась, закончилась или нашла такой товар.
+    document.addEventListener('checkout:lines-changed', refresh);
     document.addEventListener('checkout:address-changed', refresh);
     // Настройки чекаута прилетают ПОСЛЕ init — пере-оцениваем гейт по событию.
     // (getContactMethod/getCustomerNameMode/getAddressRequired читают конфиг лениво.)
     document.addEventListener('checkout:config-ready', refresh);
+    // Предложение загрузилось — кнопка может стать активной; не загрузилось —
+    // называем причину (ссылка недействительна, сеть) и оставляем кнопку выключенной.
+    document.addEventListener('checkout:offer-ready', refresh);
+    document.addEventListener('checkout:offer-error', function (e) {
+      var offer = offerMode();
+      var code = e && e.detail && e.detail.code;
+      showError(offer ? offer.message(code) : 'Не удалось загрузить заказ');
+      refresh();
+    });
     document.addEventListener('checkout:discount-applied', function (e) {
       // Кнопка «Оформить — {total}» должна показывать сумму со скидкой.
       state.discountCents = (e && e.detail && e.detail.discountCents) || 0;
@@ -310,13 +366,20 @@ const schemeClass = schemeClassOf(colorScheme);
       if (!d) return;
       state.deliveryMethod = {
         type: d.type,
+        // Перевозчик и режим — из расчёта (carrier/mode), не из имени типа
+        // карточки: гейты canSubmit() и запрос отправления читают ИХ, а не
+        // 'cdek_door'/'cdek_pickup'.
+        carrier: d.carrier || null,
+        mode: d.mode || null,
+        requiresPickupPoint: !!d.requiresPickupPoint,
+        shipmentRequired: !!d.shipmentRequired,
         label: d.label,
         costCents: d.costCents || 0,
         tariffCode: d.tariffCode != null ? d.tariffCode : null,
         customTariffId: d.customTariffId || null,
         pickupPointId: d.pickupPointId || null,
-        // Код выбранного ПВЗ/постамата СДЭК (для cdek_pickup). Доедет до заказа
-        // через Step 0 /delivery/select → orders.cdekPickupPointCode.
+        // Код выбранного пункта выдачи (для requiresPickupPoint). Доедет до
+        // заказа через /delivery/select → orders.pickupPointCode.
         pickupPointCode: d.pickupPointCode || null,
         pickupPointAddress: d.pickupPointAddress || null,
         periodMin: d.periodMin != null ? d.periodMin : null,
@@ -327,6 +390,19 @@ const schemeClass = schemeClassOf(colorScheme);
     document.addEventListener('checkout:payment-method-changed', function (e) {
       var m = e && e.detail && e.detail.method;
       if (m) { state.paymentMethod = m; refresh(); }
+    });
+    // CheckoutPayment получил от billing пустой список способов → оплатить нельзя.
+    // Список снова непустой → снимаем блокировку и наше сообщение.
+    var PAYMENT_UNAVAILABLE_TEXT = 'Оплата сейчас недоступна';
+    document.addEventListener('checkout:payment-unavailable', function (e) {
+      var unavailable = !!(e && e.detail && e.detail.unavailable);
+      state.paymentUnavailable = unavailable;
+      if (unavailable) {
+        showError(PAYMENT_UNAVAILABLE_TEXT);
+      } else if (errorEl && errorEl.textContent === PAYMENT_UNAVAILABLE_TEXT) {
+        clearError();
+      }
+      refresh();
     });
 
     ['email','phone','firstName','lastName','fullName','city','postalCode','street','building','apartment'].forEach(function (f) {
@@ -343,13 +419,72 @@ const schemeClass = schemeClassOf(colorScheme);
       if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
     }
 
+    // Оплата предложения расширения: один запрос на /pay/<токен>/offer/checkout.
+    // Серверу уходят версия предложения, имя, телефон, адрес и ВЫБОР доставки
+    // (идентификаторы варианта и пункт выдачи); цен и итогов в запросе нет —
+    // доставку и итог считает сервер. Корзину и localStorage не трогаем.
+    async function submitOffer() {
+      var offer = offerMode();
+      var body = {
+        version: offer.data.version,
+        customer: { name: buildCustomerName(getCustomerNameMode()), phone: getField('phone') || null },
+        paymentMethod: state.paymentMethod,
+      };
+      if (getAddressRequired()) {
+        var parts = getAddressParts();
+        body.address = {
+          city: getField('city'),
+          street: parts.street,
+          house: parts.building,
+          apartment: parts.apartment,
+          postalCode: getField('postalCode'),
+          fiasId: getFiasId(),
+        };
+        var dm = state.deliveryMethod;
+        body.delivery = {
+          carrier: dm.carrier || null,
+          mode: dm.mode || null,
+          tariffCode: dm.tariffCode != null ? String(dm.tariffCode) : null,
+          customTariffId: dm.customTariffId || null,
+          pickupPointId: dm.pickupPointId || null,
+          pickupPointCode: dm.pickupPointCode || null,
+          pickupPointAddress: dm.pickupPointAddress || null,
+        };
+      }
+      var url = getApiBase() + '/pay/' + encodeURIComponent(offer.token)
+        + '/offer/checkout?store_id=' + encodeURIComponent(getShopId());
+      var res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      var json = await res.json().catch(function () { return null; });
+      var redirectUrl = json && json.data && json.data.redirectUrl;
+      if (res.ok && json && json.success && redirectUrl) {
+        window.location.href = redirectUrl;
+        return;
+      }
+      var code = (json && json.code) || '';
+      // Заказ уже оформлен/оплачен или ссылка закрыта — страница ссылки шлюза
+      // покажет состояние (и даст перейти к оплате оформленного заказа).
+      if (code === 'already_paid' || code === 'pay_link_invalid') {
+        window.location.href = getApiBase() + '/pay/' + encodeURIComponent(offer.token);
+        return;
+      }
+      // Расширение сохранило новую версию: свежие позиции и цены — после перезагрузки.
+      if (code === 'offer_changed') {
+        setTimeout(function () { window.location.reload(); }, 1500);
+      }
+      throw new Error(offer.message(code, json));
+    }
+
     button.addEventListener('click', async function (e) {
       e.preventDefault();
       // Gate B (backstop): гость на магазине с requireCustomerAuth → на вход.
       // Первой строкой, ДО canSubmit. Достижимо, когда кнопка была активна (был
       // токен) и токен потерян посреди сессии; в стабильном состоянии кнопку
       // гасит canSubmit + Gate A на загрузке. Fail-open: без флага не срабатывает.
-      if (getRequireCustomerAuth() && !getAuthToken()) {
+      if (!offerMode() && getRequireCustomerAuth() && !getAuthToken()) {
         location.href = '/login?redirect=' + encodeURIComponent('/checkout');
         return;
       }
@@ -359,6 +494,7 @@ const schemeClass = schemeClassOf(colorScheme);
       refresh();
 
       try {
+        if (offerMode()) { await submitOffer(); return; }
         var apiBase = getApiBase();
         // Bearer покупателя (если вошёл) — прикрепляем к checkout и create-payment.
         // Gateway soft-резолвит Bearer→customerId и привязывает заказ к клиенту;
@@ -386,11 +522,6 @@ const schemeClass = schemeClassOf(colorScheme);
               || 'Промокод больше недействителен — обновите заказ';
             throw new Error(promoMsg);
           }
-        }
-
-        var paymentToken = null;
-        if (state.paymentMethod === 'bank_card' && typeof window.__checkoutTokenizeCard === 'function') {
-          paymentToken = await window.__checkoutTokenizeCard();
         }
 
         var nameMode = getCustomerNameMode();
@@ -452,15 +583,20 @@ const schemeClass = schemeClassOf(colorScheme);
           });
         }
 
-        // 2.5 — CDEK самовывоз (ПВЗ/постамат): пробрасываем код точки на заказ
-        // через /delivery/select. Это ЕДИНСТВЕННЫЙ путь, по которому
-        // cdekPickupPointCode доезжает до logistics.producer → delivery_point;
+        // 2.5 — пункт выдачи ЛЮБОГО перевозчика (requiresPickupPoint): пробрасываем
+        // код точки на заказ через /delivery/select. Это ЕДИНСТВЕННЫЙ путь, по
+        // которому pickupPointCode доезжает до logistics.producer → delivery_point;
         // metadata.deliveryMethod при checkout код точки НЕ переносит. Падение
-        // НЕ глотаем — иначе СДЭК отклонит отправление уже после оплаты.
+        // НЕ глотаем — иначе перевозчик отклонит отправление уже после оплаты.
         var dm = state.deliveryMethod;
-        if (addressRequired && dm && dm.type === 'cdek_pickup') {
+        if (addressRequired && dm && dm.requiresPickupPoint) {
           var selectBody = {
             type: dm.type,
+            // carrier/mode — контракт заказов для отправления любого
+            // перевозчика (не только СДЭК): logistics.producer читает их,
+            // чтобы понять, КАКОЙ перевозчик и режим везут точку.
+            carrier: dm.carrier || null,
+            mode: dm.mode || null,
             deliveryCostCents: dm.costCents || 0,
             address: {
               city: getField('city'),
@@ -524,6 +660,26 @@ const schemeClass = schemeClassOf(colorScheme);
           body: JSON.stringify(checkoutBody),
         });
         var checkoutJson = await checkoutRes.json();
+        // Сервер отказал: товар продаётся формой расширения, а не корзиной (code
+        // PRODUCT_NOT_SOLD_BY_CART; прежний PRODUCT_REQUIRES_REQUEST отдавал orders до
+        // смены кода) либо шлюз потерял code и отдал общую 4xx. Спрашиваем расширение
+        // заново по всем строкам; нашёлся такой товар — он убран из заказа, сообщение
+        // стоит над составом, общая ошибка не нужна. 403 — вход покупателя, его
+        // разбирает ниже.
+        var refusedCode = checkoutJson && checkoutJson.code;
+        var refusedByRequest = refusedCode === 'PRODUCT_NOT_SOLD_BY_CART' || refusedCode === 'PRODUCT_REQUIRES_REQUEST';
+        if (refusedByRequest || (checkoutRes.status >= 400 && checkoutRes.status < 500 && checkoutRes.status !== 403)) {
+          var guardLines = requestLines();
+          var removedNow = false;
+          if (guardLines && typeof guardLines.recheck === 'function') {
+            try { removedNow = await guardLines.recheck(); } catch (e) { removedNow = false; }
+          }
+          if (removedNow) {
+            state.submitting = false;
+            refresh();
+            return;
+          }
+        }
         // Cart not found (404) → cart устарел (paid/cancelled). Сбрасываем cartId
         // чтобы next add-to-cart создал новый, и просим юзера пересобрать заказ.
         if (checkoutRes.status === 404) {
@@ -543,11 +699,12 @@ const schemeClass = schemeClassOf(colorScheme);
           throw new Error((checkoutJson && (checkoutJson.error || checkoutJson.message)) || 'Не удалось оформить заказ');
         }
 
+        // Данные карты на витрине не вводятся: покупатель вводит их на странице
+        // платёжки, куда уходит по confirmationUrl. Токена карты в теле нет.
         var paymentBody = {
           returnUrl: window.location.origin + successRedirectUrl + '?orderId=' + orderId,
           paymentMethod: state.paymentMethod, // 'bank_card' | 'sbp' | ...
         };
-        if (paymentToken) paymentBody.paymentToken = paymentToken;
 
         var paymentHeaders = { 'Content-Type': 'application/json' };
         if (authToken) paymentHeaders['Authorization'] = 'Bearer ' + authToken;

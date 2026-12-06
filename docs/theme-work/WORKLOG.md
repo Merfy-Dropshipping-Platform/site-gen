@@ -11177,6 +11177,332 @@ Chromium 1440. Скрины до/после: scratchpad сессии `flux-mobil
 - rose, vanilla, bloom: в шторке вместо кнопки «Найти» иконка (у верстальщиков — кнопка).
 - Живьём не проверено — не залито.
 
+## 2026-09-30 — все пять тем: чекаут берёт перевозчика/режим из расчёта, не из «cdek» (`feat/117-5.1-checkout-carrier-mode`, spec 117 шаг 5.1)
+
+Задача: специфика 117 «ПЭК вторым перевозчиком», `specs/117-pek-carrier/plan.md` строка 5.1. Бэкенд
+(orders 2.3, api-gateway 3.1) уже на dev отдаёт у варианта расчёта `carrier`, `mode`, готовую
+`label`, `requiresPickupPoint`, `shipmentRequired` (contracts/117 `messaging.md` §1) и принимает
+такой же вид на входе (§8). Задача — перевести витрину (все пять тем берут блоки из
+`packages/theme-base`, своих копий Checkout-блоков у тем нет) с проверок `type==='PARTNER'` +
+`cdekTariffCode`/`deliveryMode` + лейблов из пропсов блока на эти поля, чтобы варианты ПЭК
+появились рядом со СДЭК без второго прохода по вёрстке.
+
+### Изменённые файлы (продакшен-код)
+
+- `packages/theme-base/blocks/CheckoutDeliveryMethod/CheckoutDeliveryMethod.astro` — `buildOptions()`
+  группирует варианты перевозчика по `carrier|mode|pickupPointKind` (было — только СДЭК по
+  `door|PVZ|POSTAMAT`); своя доставка магазина определяется по `!o.carrier` (было —
+  `type==='OWN'`); лейбл карточки — `o.label` из расчёта (было — `cdekDoorLabel`/`cdekPvzLabel`/
+  `cdekPostamatLabel` пропсы блока); подзаголовок без текста тарифа — `defaultMethodDesc()`,
+  для `carrier==='cdek'` слово в слово прежний текст (проверено по `calculator.service.ts`:
+  `description` тарифа обычно `undefined`, значит фолбэк реально виден покупателю), для остальных
+  перевозчиков — нейтральная формулировка; пикер пункта выдачи раскрывается по
+  `opt.requiresPickupPoint` (было — `opt.type==='cdek_pickup'`); запрос точек несёт обязательный
+  `carrier` и, когда есть, `city`/`region`/`lat`/`lon` (кэш пикера — по ключу «перевозчик+город»,
+  не только городу); событие `checkout:delivery-changed` несёт `carrier`/`mode`/
+  `requiresPickupPoint`/`shipmentRequired` вдобавок к прежним полям; `data-delivery-type` на
+  карточке остался `<carrier>_<mode>` (напр. `cdek_door`, `cdek_pickup`) — то же самое значение,
+  что и раньше для СДЭК, просто теперь вычисляется из данных, а не зашито строкой; добавлены
+  `data-delivery-carrier`/`data-delivery-mode`/`data-delivery-requires-pickup`/
+  `data-delivery-shipment-required`. `tariffCode` теперь строка (был `parseInt(cdekTariffCode)`) —
+  общий формат, не только числовые коды СДЭК (data-model.md: `delivery_tariff_code::text`).
+  Убраны пропсы `cdekEnabled`/`cdekDoorLabel`/`cdekPvzLabel`/`cdekPostamatLabel` (Props, атрибуты
+  секции, чтение в скрипте) — продавец их не редактировал.
+- `CheckoutDeliveryMethod.puckConfig.ts` — те же 4 поля убраны из схемы/полей/дефолтов.
+- `packages/theme-base/blocks/CheckoutForm/CheckoutForm.astro` (мега-блок «Оформление заказа» —
+  единственный живой путь чекаута, см. `research.md` 1.9) — не передаёт больше убранные пропсы
+  `CheckoutDeliveryMethod`.
+- `packages/theme-base/blocks/CheckoutDeliveryForm/CheckoutDeliveryForm.astro` — при выборе города
+  (клик по подсказке DaData, ресолв по blur/тексту, last-resort резолв в `dispatchAddressChange`)
+  сохраняет `city`/`region_with_type`/`geo_lat`/`geo_lon` в `data-selected-*` атрибуты секции и
+  шлёт их в `checkout:address-changed` вместе с `cityFiasId`/`postalCode`. СДЭК эти поля
+  игнорирует (считает по `cityFiasId`, как раньше); нужны перевозчикам без кодов ФИАС (ПЭК —
+  research.md 1.12).
+- `packages/theme-base/blocks/CheckoutSubmit/CheckoutSubmit.astro` — `canSubmit()`: адрес не нужен
+  для `self_pickup` ИЛИ `requiresPickupPoint` (было — `type==='self_pickup'||'cdek_pickup'`);
+  код точки обязателен по `requiresPickupPoint` (было — `type==='cdek_pickup'`); дом обязателен по
+  `carrier && mode==='door'` (было — `type==='cdek_door'`); `/delivery/select` уходит по
+  `requiresPickupPoint` (было — `type==='cdek_pickup'`), в тело добавлены `carrier`/`mode` рядом
+  с прежними полями (`type` для СДЭК НЕ меняется — остаётся `cdek_door`/`cdek_pickup`: бэкенд
+  принимает оба вида, менять сложившийся формат без необходимости не стали);
+  `metadata.deliveryMethod` — тот же `state.deliveryMethod` целиком (был и есть), теперь несёт
+  `carrier`/`mode`/`requiresPickupPoint`/`shipmentRequired` заодно с прежними полями.
+
+### Тесты (15 файлов `packages/theme-base/__tests__/checkout-*.dom.test.ts` + 1 вне шаблона CI)
+
+Смысл проверок не менялся — только fixture-объекты вариантов расчёта дополнены `carrier`/`mode`/
+`tariffCode`(строка)/`requiresPickupPoint`/`shipmentRequired`/`label`, и ожидания `toEqual`
+дополнены теми же новыми полями (либо `tariffCode` переведён на строку):
+`checkout-delivery-method-block-contract.test.ts` (схема без cdek-полей — вне регэкспа CI, часть
+`pnpm checks`), `checkout-delivery-method-dedup.dom.test.ts`, `checkout-delivery-pvz-picker.dom.test.ts`,
+`checkout-delivery-form-dadata.coverage.dom.test.ts` (+city/region/lat/lon:null в ожиданиях
+`checkout:address-changed`), `checkout-delivery-submit-flow.coverage.dom.test.ts`,
+`checkout-delivery-method-money-contract.coverage.dom.test.ts` (+ `carrier=cdek` в URL
+`/pickup-points`), `checkout-delivery-method.coverage.dom.test.ts` (24 fixture-объекта, скриптом),
+`checkout-submit-cdek-pickup.dom.test.ts`, `checkout-submit-full-address.dom.test.ts`,
+`checkout-submit-gates.coverage.dom.test.ts`, `checkout-submit-error-paths.coverage.dom.test.ts`,
+`checkout-submit-money-cdek-contract.coverage.dom.test.ts`, `checkout-submit-config.dom.test.ts`.
+Не тронуты (уже проходили не завися от этих полей): `account-order-delivery.coverage.dom.test.ts`,
+`order-confirmation-delivery.coverage.dom.test.ts` (личный кабинет/подтверждение — шаг 5.2),
+`src/themes/__tests__/checkout-undeliverable-product.spec.ts`,
+`src/themes/__tests__/order-delivery-labels.spec.ts`.
+
+### Пруф
+
+- `pnpm checks` (полный прогон, не из памяти для всех тестов чекаута): 10148/0, 15 пропущено
+  (CI-only гарды), 3 мин 47 с.
+- Скриншоты 390 и 1280: чекаут flux со СДЭК до/после правки — попиксельно идентичны (дифф 0);
+  отдельный снимок с фикстурным вариантом ПЭК рядом со СДЭК (карточка «Курьер ПЭК до двери» и
+  «Отделение ПЭК») — мокнутый ответ `/delivery/calculate`, реального адаптера ПЭК ещё нет (шаг 6
+  плана 117 не начат), поэтому это не сквозной пруф, а проверка, что клиент верно рисует чужого
+  перевозчика, если бэкенд его вернёт.
+
+### Не в объёме этого шага (правки не делались)
+
+- `templates/astro/{rose,bloom,satin,vanilla}` и `packages/storefront` — старый React-чекаут,
+  вне объёма 117 (research.md 1.9); там же живут прежние `cdekDoorLabel` и т. п. — не трогать до
+  отдельной задачи (снимок rose — шаг 5.3 плана).
+- Кабинет покупателя и «Спасибо за заказ» на общих полях, сторож словаря (`carrier-vocabulary.spec.ts`)
+  — шаг 5.2 плана 117, отдельная задача.
+
+## 2026-09-30 (правка) — вернули cdek*-подписи из настроек блока поверх 5.1 (`feat/117-5.1-checkout-carrier-mode`, коммит поверх `7d0b4060`)
+
+Координатор до слияния: на проде 458 сайтов (последняя ревизия каждого) хранят в
+`CheckoutDeliveryMethod` свой текст `cdekDoorLabel`/`cdekPvzLabel` (например «Курьер до
+двери», «До пункта выдачи» — не совпадает с дефолтом «Курьер СДЭК до двери» puckConfig и с
+`label` из манифеста логистики). PR 5.1 убрал эти пропсы целиком — 458 сайтов увидели бы
+чужой текст. Против решения владельца «интерфейс не меняем», FR-013 спеки 117 и правила
+«настройки секций и их значения не ломать».
+
+### Что вернули
+
+- `CheckoutDeliveryMethod.puckConfig.ts` — поля `cdekEnabled`/`cdekDoorLabel`/`cdekPvzLabel`/
+  `cdekPostamatLabel` обратно в схему/fields/defaults, byte-в-byte как до 5.1.
+- `CheckoutForm.astro` — снова передаёт их мега-блоку теми же строками-константами.
+- `CheckoutDeliveryMethod.astro` — пропсы снова в `Astro.props` и `data-cdek-*` атрибутах.
+  Подпись carrier==='cdek' теперь: **пропс, если задан → он; пропс не передан (атрибута нет в
+  DOM) → label из расчёта.** Пустая строка в пропсе — отдельно: то же поведение, что и до 5.1
+  (`attr || 'Курьер СДЭК до двери'` и т. п.), НЕ то же самое что «не задан» — иначе продавец,
+  специально стерший текст, увидел бы чужой label вместо старого дефолта. У остальных
+  перевозчиков (ПЭК) таких пропсов нет и не будет — только label из расчёта.
+  `cdekEnabled` — проверено по родительскому коммиту `7d0b4060^` (`git show`): до 5.1 атрибут
+  рисовался, но скриптом НИГДЕ не читался (не фильтровал варианты). Восстановлено 1:1: то же
+  отсутствие эффекта, никакой новой фильтрации по нему не добавлено.
+- `checkout-delivery-method-block-contract.test.ts` — вернул исходные assertions (`cdekEnabled`/
+  `cdekDoorLabel` в схеме).
+- Новый файл `checkout-delivery-method-cdek-label-override.dom.test.ts` (7 тестов): пропс
+  непустой побеждает calc (кейс 458 сайтов), пустая строка → старый дефолт (не расчёт и не
+  пусто), пропс не передан → label из расчёта, ПЭК не видит cdek-пропсы вовсе, `cdekEnabled=false`
+  не прячет карточки (как и раньше).
+
+### Временные исключения сторожа словаря (для шага 5.2 плана 117)
+
+Когда `carrier-vocabulary.spec.ts` появится в site-gen, эти места — законные временные
+исключения (удалить вместе со сторожем на шаге 7, когда 458 сайтов смигрируют/за
+кроют вопрос миграцией ревизий):
+- `packages/theme-base/blocks/CheckoutDeliveryMethod/CheckoutDeliveryMethod.puckConfig.ts` —
+  поля `cdekEnabled`, `cdekDoorLabel`, `cdekPvzLabel`, `cdekPostamatLabel`;
+- `packages/theme-base/blocks/CheckoutDeliveryMethod/CheckoutDeliveryMethod.astro` — те же 4
+  имени в деструктуризации пропсов, атрибутах `data-cdek-*` и функции `cdekLabelOverride()`;
+- `packages/theme-base/blocks/CheckoutForm/CheckoutForm.astro` — передача тех же 4 пропсов
+  константами;
+- тесты `checkout-delivery-method-block-contract.test.ts`,
+  `checkout-delivery-method-cdek-label-override.dom.test.ts`.
+
+### Пруф
+
+- `pnpm exec jest` по шаблону CI «Тесты чекаута магазина» — 426/0 (419 из 5.1 + 7 новых).
+- `pnpm checks` — `✓ проверки пройдены за 1 мин 47 с`, ИТОГО 10155/0, пропущено 15.
+- Скриншоты (реалистичный сценарий: блок хранит `cdekDoorLabel="Курьер до двери"`,
+  `cdekPvzLabel="До пункта выдачи"`, расчёт отдаёт `label:"Курьер СДЭК до двери"`/
+  `"Пункт выдачи СДЭК"`) — рендер САМОГО блока `CheckoutDeliveryMethod` (не через мега-блок
+  CheckoutForm — там эти пропсы константы в JSX, разное значение не проверить), до/после 390 и
+  1280 — показывают «Курьер до двери»/«До пункта выдачи» на обоих, попиксельный дифф 0 из
+  329160 (390) и 0 из 1152000 (1280). Снимок с ПЭК — те же СДЭК-карточки с сохранённым текстом
+  плюс «Отделение ПЭК»/«Курьер ПЭК до двери» из расчёта (у ПЭК таких пропсов нет).
+
+## 2026-09-30 — все пять тем: кабинет и «Спасибо за заказ» на общих полях доставки, сторож словаря (`feat/117-5.2-account-confirmation`, spec 117 шаг 5.2)
+
+Задача: `specs/117-pek-carrier/plan.md` строка 5.2, продолжение 5.1. Кабинет покупателя
+(`themes/<тема>/src/pages/account/order.astro`) и «Спасибо за заказ» (`OrderConfirmation.astro`)
+показывали доставку по старым полям заказа (`cdekTariffName`, `cdekPickupPointAddress`, разбор
+`deliveryType` по подстроке "cdek"). Перевели на общие поля orders 2.1–2.3 (`deliveryTariffName`,
+`deliveryCarrierName`, `deliveryMode`, `pickupPointAddress`, `trackingNumber`, `trackingUrl`,
+`shipmentCancellable`) со старыми полями запасными — «Отменить» решает `shipmentCancellable`, а не
+локальный список кодов. Шлюз не трогали: `/orders/:id/summary` пока не отдаёт
+`deliveryCarrierName`/`trackingNumber`/`shipmentCancellable` (contracts/http.md обещает
+`+pickupPointAddress`/`+deliveryCarrierName` — не сделано), код читает их заранее (заработает без
+правки витрины, когда шлюз догонит).
+
+### Правка
+
+- `packages/theme-base/runtime/order-delivery.ts` — `deliveryMethodLabel()`: цепочка
+  `deliveryTariffName → cdekTariffName → deliveryProfileName → deliveryCarrierName → typeLabel`;
+  `typeLabel()` больше не разбирает "cdek" по подстроке (мертво после переноса 2.1 — общее поле
+  `deliveryCarrierName` заполнено у ЛЮБОГО заказа СДЭК); добавлены `deliveryTrackingNumber`,
+  `deliveryTrackingUrl`, `customerMayCancelShipment` (зеркало orders `shipment-status.ts`).
+- `themes/{rose,flux,vanilla,satin,bloom}/src/pages/account/order.astro` (идентичная правка во
+  всех пяти, файлы совпадают байт-в-байт кроме атрибута `promo` у `Layout`): адрес — фолбэк на
+  `pickupPointAddress`/`cdekPickupPointAddress`, когда `shippingAddress` пуст (раньше только
+  own-shop `pickupAddress`, не трогали); новая ячейка «Отслеживание» (номер, ссылкой при наличии
+  `trackingUrl`), скрыта без трек-номера; «Отменить заказ» — по `customerMayCancelShipment(order)`
+  вместо локального `blockedDelivery`.
+- `packages/theme-base/blocks/OrderConfirmation/OrderConfirmation.astro` (is:inline — TS-модуль не
+  импортировать, логика продублирована по той же схеме, что уже была у этого блока для адреса):
+  адрес — `pickupPointAddress` впереди `cdekPickupPointAddress`; способ — та же цепочка полей, что
+  в кабинете, плюс `deliveryLabel` сводки шлюза ТОЛЬКО когда он не равен `deliveryType` (иначе это
+  сырой код — раньше показывался как есть, теперь генеральная подпись «Доставка», тот же фикс, что
+  раньше сделали в кабинете).
+- `src/__tests__/carrier-vocabulary.spec.ts` (новый) — сторож по образцу logistic/orders,
+  `SRC = packages/theme-base`; временные исключения — 4 файла чекаута из 5.1 (`cdek*Label` пропсы
+  и комментарии, не трогали) + `OrderConfirmation.astro`/`order-delivery.ts` (старые поля-запасные).
+
+### Тесты
+
+- `order-delivery-labels.spec.ts` — фикстура `cdek_door` без имени дополнена
+  `deliveryCarrierName: 'СДЭК'` (реалистичное состояние после переноса 2.1); +8 тестов: приоритет
+  новых полей, ПЭК как имя перевозчика, tracking-хелперы, `customerMayCancelShipment`.
+- `account-order-delivery.coverage.dom.test.ts` — +4 теста на пункт выдачи (общее поле впереди
+  старого), +4 на «Отслеживание», +5 на кнопку «Отменить» (по каждой теме) = 105/105.
+- `order-confirmation-delivery.coverage.dom.test.ts` — способ доставки: было 3 теста (включая явный
+  «сомнительное поведение» на сыром `deliveryType`), стало 8 (приоритет полей, self_pickup, сырой
+  `deliveryLabel === deliveryType` тоже не показываем); адрес +2 (pickupPointAddress) = 19/19.
+
+### Хвосты
+
+- `/orders/:id/summary` не отдаёт `deliveryCarrierName`/`trackingNumber`/`trackingUrl`/
+  `shipmentCancellable`/`pickupPointAddress` — контракт (`http.md`) их обещает, шаг 3.1 не довёл.
+  Правка в api-gateway, не в этом PR.
+- Кабинет не показывает `pickupPointAddress` для CDEK-ПВЗ через own-shop ветку
+  (`order.deliveryType==='pickup' && order.pickupAddress`) — не трогали, другое поле (адрес
+  магазина, не пункта перевозчика), риск задеть СДЭК, вне списка задачи.
+
+### Пруф
+
+- `pnpm checks` — 10227/0, пропущено 15, 3 мин 51 с (гонка красная один раз на устаревшем
+  инвентаре satin, поправлено `conformance:satin:refresh-inventory` — правка задела
+  `themes/satin/src/pages/account/order.astro`, отдельным коммитом по требованию инструмента).
+- Скриншоты (satin, заказ СДЭК-курьером без трек-номера — `deliveryCarrierName`/
+  `shipmentCancellable`/`trackingNumber` ещё не пришли, как у заказов до переноса 2.1): 390 и
+  1280, до (сборка на `19229d30`, до этого PR) и после — попиксельный дифф 0 из 653640 (390) и 0
+  из 1792000 (1280).
+
+## 2026-09-30 (правка) — убрали ячейку «Отслеживание» из кабинета — новый элемент интерфейса (поверх записи выше, `feat/117-5.2-account-confirmation`)
+
+Координатор: владелец «интерфейс нигде не меняем, только добавляется ПЭК там, где есть СДЭК» —
+ячейка «Отслеживание» из записи выше новая, тестовый заказ в скриншотах был без трек-номера, поэтому
+диф 0 её не поймал (с трек-номером ячейка появилась бы у всех заказов СДЭК). Проверил: до шага 5.2
+трек нигде в кабинете не показывался (`git show 19229d30` — ни в `order.astro`, ни в `orders.astro`,
+ни в блоках `AccountLayout`/`AccountSection`) — восстанавливать нечего, просто убрал.
+
+- `themes/{rose,flux,vanilla,satin,bloom}/src/pages/account/order.astro` — убраны `trackingNumber`/
+  `trackingUrl`/`trackingValue` и ячейка «Отслеживание» из `infoEl.innerHTML`; импорт
+  `deliveryTrackingNumber`/`deliveryTrackingUrl` убран.
+- `packages/theme-base/runtime/order-delivery.ts` — сами хелперы `deliveryTrackingNumber`/
+  `deliveryTrackingUrl` удалены (нигде больше не рисуются — мертвый код, `cdekNumber` ушёл из
+  исключений сторожа вместе с ними).
+- Остальное из записи выше не тронуто: способ по общим полям, адрес пункта выдачи, кнопка
+  «Отменить» по `customerMayCancelShipment`, «Доставка» вместо сырого `deliveryType` на
+  «Спасибо за заказ» — так и было решено, к интерфейсу это не добавляет новых элементов.
+- Тесты: `account-order-delivery.coverage.dom.test.ts` — убран describe-блок «отслеживание» (было
+  105/105, стало 85/85); `order-delivery-labels.spec.ts` — убран тест трек-хелперов (17/17);
+  `order-confirmation-delivery.coverage.dom.test.ts` не тронут (19/19) — там ячейки отслеживания не
+  было и не появлялось.
+- Пруф: скриншоты (satin) переснял на заказе СДЭК **с трек-номером и ссылкой** (`trackingNumber`,
+  `trackingUrl` заданы в фикстуре — именно тот случай, который не поймал прошлый снимок) — 390 и
+  1280, до (`19229d30`) и после — попиксельный дифф 0 из 653640 (390) и 0 из 1792000 (1280).
+  `pnpm checks` — см. отчёт агента.
+
+## 2026-09-30 — снимок rose (сайты с пустой ревизией): доставка из расчёта логистики, СДЭК без изменений (`feat/117-5.3-rose-snapshot-delivery`, spec 117 шаг 5.3)
+
+### Что это за снимок
+
+`templates/astro/rose/dist/` — предсобранный артефакт: `trySnapshotDeploy()`
+(`src/generator/build.service.ts:810`) копирует его БЕЗ пересборки на сайты с пустой
+ревизией (нет content/pages) и без кастомного брендинга — срабатывает ДО гейта
+`resolveThemePipeline` (`generator.service.ts:158`), то есть до проверки, что rose —
+`MIGRATED_THEMES` (themes-v2). Коммит `5a5a43ff` (единственный, тронувший `dist/checkout/*`)
+заморозил старую вёрстку чекаута (4-шаговый визард товар→контакты→адрес→оплата, id вида
+`product-summary`, `btn-to-contacts`) — с тех пор её никто не обновлял. `dist/scripts/checkout.js`
+и `checkout-api.js` — другой, гораздо более новый single-page чекаут с id вида `co-*`, который
+правили вплоть до spec 055, но ни разу не сверяли с `dist/checkout/index.html`.
+
+### Обнаружено по дороге (не моя правка, но важно знать)
+
+✓ ПРОВЕРЕНО (grep, `git log --follow`, рендер в реальном Chromium через `page.route` —
+`.tmp-check-5-3/shot-compare.cjs`, не закоммичен):
+- `dist/checkout/index.html` не содержит НИ ОДНОГО `co-*` id — `checkout.js` смотрит в
+  пустоту (`getElementById` возвращает null везде, включая контейнеры доставки).
+- `checkout.js` импортирует `./dadata.js`, которого в `dist/scripts/` нет вообще — в реальном
+  браузере ES-модуль не грузится (404 на импорт), `new CheckoutFlow()` не выполняется НИ РАЗУ.
+  Подтверждено консолью Chromium: `[error] Failed to load resource: 404` — одинаково до и после
+  этой правки.
+- `checkout-api.js` до правки звал `/orders/cart/:id/delivery/{calculate,select}` — таких
+  маршрутов в api-gateway больше нет (сейчас `/store/carts/:id/delivery/*?store_id=`);
+  `getPickupPoints` вообще отсутствовал, хотя `checkout.js` его вызывал.
+- Итог: чекаут на этом снимке не показывает способ доставки — ни СДЭК, ни какой-либо другой —
+  независимо от этой правки, что до, что после. Это не регрессия задачи 5.3, баг старше и вне
+  её объёма (объём — только доставка/перевозчик, «остальное в снимке не трогаем»).
+
+### Что сделал
+
+Только 2 файла, только код доставки внутри них — `packages/theme-base` (шаг 5.1) не трогал,
+`dist/checkout/index.html` и остальные страницы снимка не трогал:
+- `templates/astro/rose/dist/scripts/checkout.js` — перевозчик/режим карточек теперь из
+  `deliveryOptions[]` (общий ответ `/delivery/calculate`, тот же контракт, что у живого чекаута
+  из шага 5.1), а не из `cdekAvailable`/`tariffs` (два старых формата ответа, уже не
+  совпадавших друг с другом). Пункт выдачи — по `requiresPickupPoint` из расчёта, кэш точек по
+  паре «перевозчик+город» (нельзя показать ПВЗ СДЭК под тарифом ПЭК). Для СДЭК подписи и бейджи
+  — байт-в-байт прежний текст («Курьер СДЭК до двери», «Пункт выдачи СДЭК в <город>», ссылка на
+  карту для двери). Для любого другого перевозчика (ПЭК и далее) — та же разметка, подпись из
+  `label` расчёта («Курьер ПЭК до двери», «Отделение ПЭК» — решение владельца 29.09),
+  подзаголовок нейтральный («Доставка курьером в …» / «Пункт выдачи в …»). Двухуровневый
+  селектор «СДЭК или самовывоз» (`bindDeliveryMethodSelection`, читал несуществующие
+  `co-delivery-method`/`co-address-group`) убран — карточки одним плоским списком, как в живом
+  чекауте. Выбор без точки выдачи (дверь/самовывоз магазина/свой тариф) уходит только при
+  оформлении заказа (`metadata.deliveryMethod` в `POST /orders/cart/:id/checkout` — раньше туда
+  не уходило вообще ничего, пустой POST); выбор с точкой выдачи — сразу по выбору точки (`POST
+  .../delivery/select`) с полями `carrier`/`mode` в довесок к старому `type` — заказы принимают
+  оба вида (тот же контракт, что у `CheckoutSubmit.astro`).
+- `templates/astro/rose/dist/scripts/checkout-api.js` — `calculateDelivery`/`selectDelivery` на
+  текущие маршруты `/store/carts/:id/delivery/{calculate,select}?store_id=`; добавлен
+  отсутствовавший `getPickupPoints(cartId, {carrier, cityFiasId, kind})` → `GET
+  .../delivery/pickup-points?store_id=&carrier=…`; `checkout(cartId, metadata)` теперь
+  пробрасывает `{metadata}` в тело.
+
+Не пересобирал `templates/astro/rose` из исходника: `src/pages/checkout.astro` там давно
+переехал на React (`CheckoutFlow.tsx`, `CheckoutForm.astro`/`CheckoutSummary.astro`, Figma
+1:19998) — пересборка дала бы совсем другую страницу, а не точечную правку доставки.
+
+### Пруф
+
+- Дифф — 2 файла (`git diff --stat`): `checkout-api.js` +40/-2, `checkout.js` +281/-339 (меньше
+  строк — убран мёртвый двухуровневый селектор и дублирующий разбор ответа).
+- `node --check` на оба файла — синтаксис ок.
+- Скриншоты `checkout/` (390 и 1280, `scratchpad/shots/5.3/{before,after}-{390,1280}.png`,
+  реальный Chromium + статик-сервер на `dist/`): попиксельный дифф **0 из 530400** (390) и **0
+  из 1633280** (1280) — страница не изменилась визуально (ожидаемо — см. «Обнаружено»: её JS
+  физически не выполняется, до и после).
+- Логическая проверка (страница вне снимка, разметка `co-*` руками по спискам id из
+  `checkout.js`, реальный Chromium + `page.route` вместо fetch —
+  `scratchpad/shots/5.3/logic-*`, скрипт не закоммичен): сценарий «свой тариф магазина + свой
+  самовывоз + СДЭК дверь/ПВЗ + ПЭК дверь/отделение» — 6 карточек, тексты СДЭК прежние, у ПЭК
+  «Курьер ПЭК до двери»/«Отделение ПЭК»; клик по ПВЗ СДЭК грузит только точки СДЭК, клик по
+  отделению ПЭК — только точки ПЭК (`logic-report.json`); `POST .../delivery/select` ушёл с
+  `carrier`/`mode` и старым `type` вместе; консоль браузера чистая (`consoleErrors: []`).
+- `pnpm checks` — `✓ проверки пройдены`, ИТОГО 10155/0, пропущено 15 (один КРАСНЫЙ в первом
+  прогоне — `section-heading-alignment.spec.ts`, замер вёрстки в Chromium под нагрузкой машины,
+  к доставке и к этой правке отношения не имеет; в изоляции и на повторном полном прогоне —
+  16/16 ок, см. `.claude/rules/site-gen-checks.md` «Красное под нагрузкой»).
+
+### Не в объёме (правки не делал)
+
+- `dist/checkout/index.html` и `dist/checkout/result/index.html` — id не совпадают со скриптом
+  (описано выше), но это отдельный, более старый баг вне «только доставка».
+- Отсутствующий `dist/scripts/dadata.js` — из-за него ES-модуль `checkout.js` не грузится в
+  браузере вовсе; чинить — значит добавлять новый файл в снимок за рамками доставки.
+- Прочие страницы снимка (главная, каталог, корзина, контакты, о нас) — не трогал.
+
 ## 2026-10-01 — платёжки витрин: один вид оплаты на всех живых входах (спец 3а.1+3а.2, `feat/payments-3a2`, базово от `e648dfd8`)
 
 ### Контекст
@@ -11252,3 +11578,83 @@ legacy `astro.builder.ts` (тот гейтится `resolveThemePipeline`, дл�
 `cardForm` на фронте после получения статичного конфига — ближе к тому, как уже фильтруются поля
 по `visibleWhen`. Само поле `cardForm` в `CheckoutPaymentPuckConfig.fields` — безусловный объект,
 условной видимости (`visibleWhen`) сейчас нет вовсе.
+
+## 2026-10-31 — vanilla: карточки «Коллекции товаров», перенос текста в «Изображении», рамки выделения в превью (`fix/vanilla-cards-hero-highlight`, от `origin/dev` `e09f4422`)
+
+### Жалобы
+
+- «Коллекция товаров»: при «Вид изображения» = «Портрет» карточки не выровнены совсем (названия с
+  Wildberries длинные). Нужно: фото на одной линии, название ≤ 2 строк, цена и «В корзину»/счётчик на
+  одной высоте у всех карточек ряда — при любом виде изображения.
+- «Изображение»: строка без пробелов в заголовке выходит за контейнер. Дизайнер: длина текста — 6
+  колонок сетки (кадр 1280, 12 колонок). Дополнение координатора: поле «Заголовок» в конструкторе стало
+  многострочным (Enter кладёт `\n`) — перенос должен быть виден в превью и на витрине, в т.ч. внутри
+  `<strong>/<em>`.
+- Превью: выбранная секция «никак не выделяется», мелкие элементы выделяются плохо.
+
+### Замер ДО (Chromium 1280, секции из `dist/theme-sections/vanilla`, 4 товара: названия в 1, 2, 4 и 5 строк)
+
+- Портрет: высота ссылки-названия 312px при ширине карточки 268px (у трёх карточек), цена на y=749 у
+  трёх и на y=500 у первой, «В корзину» 849 против 600. Квадрат: цена 410/426/474/458.
+  Причина портрета — правило `[data-card-aspect="430/500"] li > article > div > a {aspect-ratio}`
+  из `Popular.astro` попадало не только в ссылку-фото, но и в ссылку-название (она тоже `article > div > a`).
+- Hero: h1 шириной 2210px (`md:whitespace-nowrap`), при контенте 1120px; на 390 — 2210px при 341px.
+
+### Правки
+
+- `themes/vanilla/src/components/sections/Popular.astro`, `<style is:global>`: `li` — flex-колонка,
+  `article` и блок «название + цена» занимают остаток, цена `margin-top:auto`, название — `line-clamp:2`
+  + `overflow-wrap:anywhere` + `line-height:1.2` (при `leading-none` обрезка срезала бы выносные части
+  букв), кнопка/счётчик `flex-shrink:0`; aspect-правила сужены до `div:first-child > a`. Разметку
+  `VanillaProductCard.astro` и `renderCardHtml` не менял: правила держатся на структуре, общей для SSR,
+  гидрации и плейсхолдера, и ограничены `[data-nt="popular-grid"]` (каталог не затронут).
+- `themes/vanilla/src/components/sections/Hero.astro`: убран `md:whitespace-nowrap` у размеров
+  заголовка/текста; на `copyWrapCls` класс `vanilla-hero-copy`; глобальные правила: с md
+  `max-width: calc((100% - 24px)/2) !important` (6 из 12 колонок при зазоре 24px), `overflow-wrap:anywhere`,
+  `white-space:pre-line`. Из шаблона убраны отступы между `<h1>/<p>` и `<Fragment>`: при `pre-line`
+  перевод строки и табы шаблона давали пустую первую строку (замер: заголовок в 2 строки был 89px, стал 61).
+  Зазор 24px — в теме нет единой сетки; взят из задачи.
+- `src/services/preview.service.ts` (агент превью): рамки — четыре плавающих слоя `.__merfy_hl`
+  (`position:fixed`, `pointer-events:none`, `z-index:2147483000`), цвет #71C0FF, выбор 2px, наведение
+  1px, подсекция выходит за узел на 2px; вместо outline на узле. Наведение подсвечивает одну подсекцию под
+  курсором (раньше — все параметры секции разом). Выбор хранится по id и находится заново после горячей
+  замены разметки (раньше после первой правки поля атрибут выбора пропадал вместе со старым узлом).
+  Слои переставляются по scroll/resize, `MutationObserver` и `ResizeObserver`. `ensureSubsectionPositioned`
+  удалён: рамке не нужен позиционированный предок, агент больше не меняет `position` у тем.
+- Тесты: новый `src/services/__tests__/preview-agent-highlight.spec.ts` (jsdom, настоящий агент);
+  обновлены `preview-subsection-position.spec.ts` и `product-variant-list-overlap.spec.ts` (опора на
+  `ensureSubsectionPositioned` заменена на «слой существует, правил на обёртках нет»).
+
+### Замер ПОСЛЕ (тот же стенд)
+
+- Портрет, 4 колонки: фото y=110 у всех, цена y=476, счётчик 504, «В корзину» 576 — у всех четырёх.
+  Квадрат: 432/460/532, «Широкий»: 315/343/415, портрет 3 колонки: 586/626. Названия 19–38px (≤ 2 строк).
+- Hero 1280: блок копии 548px (= (1120 − 24)/2), h1 и p внутри 548px; с плашкой «Контейнер» плашка 548px,
+  текст 468px; 390: блок 341px = вся ширина; горизонтального скролла нет (docW = ширина окна).
+  Многострочное значение с `<strong>`: заголовок 61px (2 строки), текст 86px (3 строки + пустая).
+- Снимки до/после: scratchpad сессии `vanilla-bugs/` (вне репозитория).
+
+### Хвосты
+
+- В rose/flux/satin/bloom тот же класс дефектов НЕ проверялся (у rose/bloom свой механизм
+  `data-card-aspect`); `md:whitespace-nowrap` в Hero этих тем не искал глазами по рендеру.
+- Рамка выделения для обёрток с `display:contents` (шапка vanilla) не рисуется — у них нет бокса; как и
+  раньше (outline тоже не рисовался).
+- В живом конструкторе рамки не смотрены — проверено jsdom-тестом агента и замером вёрстки в Chromium.
+
+## 2026-10-31 (правка) — рамка выбранной подсекции пропадала после выбора «Заголовка» (`fix/preview-selected-subsection`; конструктор — ветка `fix/preview-selected-subsection`, коммит `fb4c9bb`)
+
+Поверх записи выше (`fix/vanilla-cards-hero-highlight`). На dev выбранная подсекция Hero не обводилась.
+
+- Воспроизведено на dev (новая учётка, магазин на vanilla, Playwright, лог входящих сообщений в iframe):
+  после выбора строки «Заголовок» в дереве в iframe приходит `set-selection` с подсекцией 100 и
+  следом ещё один — с `subsectionParentId:null, subsectionIndex:null`. Его шлёт конструктор
+  `CustomOutline.scrollToComponent` (доскролл) через DEBOUNCE; агент выполняет его как «подсекции
+  нет» и снимает рамку. Клик по h1 в превью на чистом состоянии работал; пропадал, если вплотную
+  за выбором секции в дереве (таймер доскролла ещё не вышел) — тот же источник.
+- Агент не менялся: сообщение без подсекции по контракту снимает рамку. Правка — в конструкторе:
+  доскролл несёт текущий выбор подсекции (ref, не замыкание); хелпер
+  `src/lib/utils/scrollSelectionMessage.ts` + тест.
+- site-gen: тесты агента «рамка выбранной подсекции постоянна» (держится при наведении, уходе курсора,
+  скролле, повторном сообщении с тем же выбором; клик по h1; контракт «сообщение без подсекции снимает»).
+- Живьём после выкатки конструктора не проверено.

@@ -1,5 +1,14 @@
 packages:
+  - packages/stand-check
+  - packages/storefront-build
+  - packages/storefront-storage
+  - packages/storefront-builder
+  - packages/storefront-shell
+  - packages/storefront-sections
   - packages/theme-contract
   - packages/theme-base
+  - packages/storefront-config
   - packages/theme-bloom
   - packages/theme-satin
+  - packages/tokens
+  - packages/sdk-docs

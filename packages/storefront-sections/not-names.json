@@ -1,0 +1,34 @@
+[
+  {
+    "id": "section-view", "names": ["variant", "mode", "view", "design", "style"],
+    "refusal": "Другая раскладка той же секции — поле `layout`; секция другого назначения — новая секция. Мелкие отличия — поля `image-position`, `columns`, `height`"
+  },
+  {
+    "id": "own-color", "names": ["color", "colour", "background", "background-color", "text-color"],
+    "refusal": "Своего цвета у поля нет: цвет секции — общая настройка «Цветовая схема», цвет части секции — поле `color-scheme`"
+  },
+  {
+    "id": "font", "names": ["font", "font-family", "font-size", "font-weight", "typography"],
+    "refusal": "Шрифт и насыщенность — токены темы `font-heading` и `font-body`; размер — поля `heading-size` и `text-size`"
+  },
+  {
+    "id": "spacing", "names": ["margin", "padding-top", "padding-bottom", "gap", "spacing"],
+    "refusal": "Отступы секции — общая настройка «Отступы» в `wrapper`; внутри секции — классы словаря"
+  },
+  {
+    "id": "width", "names": ["container", "full-width"],
+    "refusal": "Ширина содержимого секции — общая настройка «Ширина» (`width` в `wrapper`); своего поля ширины у секции нет"
+  },
+  {
+    "id": "show-hide", "names": ["show-*", "hide-*", "visible", "hidden"],
+    "refusal": "Показать или скрыть часть секции — блок с `limit: 1`: его скрывают в конструкторе"
+  },
+  {
+    "id": "wrapper", "names": ["scheme", "padding", "sticky", "width"],
+    "refusal": "Общая настройка секции: в `settings` её не объявляют, секция перечисляет её в `wrapper`"
+  },
+  {
+    "id": "shop-data", "names": ["products"],
+    "refusal": "Выбора нескольких товаров руками нет, как на проде: товары — из коллекции, поле `collection`; один товар — поле `product`"
+  }
+]

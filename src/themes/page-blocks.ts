@@ -1,5 +1,5 @@
 import type { Logger } from '@nestjs/common';
-import { getThemeManifest, type ThemeManifest } from './theme-manifest-loader';
+import { bareThemeKey, getThemeManifest, type ThemeManifest } from './theme-manifest-loader';
 import { applyPageBinding } from '../render/page-transclude';
 import { getPageResolver } from './page-resolver-instance';
 import { normalizeSlideshowProps } from '../generator/legacy-prop-normalizer';
@@ -190,8 +190,59 @@ export async function extractPageBlocks(
           selfPageId: page,
         });
       }
+      // Спека 118 §5 (T013c): тумблер features.requests из theme.json →
+      // проп requestsEnabled секции «Товар» (контейнер+остров формы заявки
+      // вместо «В корзину», когда у товара назначена форма; рендер и логика —
+      // theme-base Product.astro + runtime/requests-form). Механизм — тот же
+      // оверрайд-приём, что productIdOverride выше: ОБЩАЯ точка extractPageBlocks
+      // (её идут превью, live-пересадка /product и per-slug renderProductSectionForId),
+      // значение решает МАНИФЕСТ ТЕМЫ. Проп ревизии может включить форму и без
+      // флага; при флаге false (дефолт всех тем) поведение не меняется вовсе.
+      if (
+        b.type === "Product" &&
+        (page === "page-product" || page === "product")
+      ) {
+        applyProductThemeFeatures(finalProps, themeId);
+      }
       return { type: b.type, props: finalProps };
     });
+}
+
+/**
+ * Флаги манифеста темы → props секции «Товар» (спека 118 §5, спека 120 этап 5).
+ * Мутирует `props`. Зовут ДВА места: extractPageBlocks (целая страница) и
+ * точечная перерисовка секции (POST /preview/block, ею идёт любая правка в
+ * панели) — без второго формы заявки пропадала после первой же правки (баг
+ * тестировщика 24.10, Б3/Б4: появлялись кнопки корзины и количество).
+ *
+ * - features.requests → requestsEnabled (прежняя форма заявки); проп ревизии
+ *   может включить форму и без флага;
+ * - features.extensionPurchase → extensionPurchaseEnabled (форма расширения
+ *   вместо «В корзину»; новая вытесняет requestsEnabled — решает секция);
+ * - features.extensionThemeLook → extensionLook: 'theme' (data-look на
+ *   контейнере формы: цвета и скругления из токенов темы,
+ *   runtime/extension-purchase.styles.ts). У темы без тумблера пропа нет.
+ */
+export function applyProductThemeFeatures(
+  props: Record<string, unknown>,
+  themeId: string | null | undefined,
+): void {
+  // Идентификатор темы сайта может нести версию (`rose-1.0`, `satin@2`): манифест
+  // лежит по голому ключу.
+  const manifest =
+    themeId == null
+      ? null
+      : (getThemeManifest(themeId) ?? getThemeManifest(bareThemeKey(themeId)));
+  const features = manifest?.features;
+  if (features?.requests === true || props.requestsEnabled === true) {
+    props.requestsEnabled = true;
+  }
+  if (features?.extensionPurchase === true) {
+    props.extensionPurchaseEnabled = true;
+  }
+  if (features?.extensionThemeLook === true) {
+    props.extensionLook = 'theme';
+  }
 }
 
 /**

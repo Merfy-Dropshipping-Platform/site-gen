@@ -18,6 +18,9 @@ const state = {
   // получаем 2-3 серверные корзины на один заказ.
   syncPromise: null,
   serverCart: null,
+  // Загрузка позиций чекаута из каталога (setLocalItemsReconciled) — синк ждёт её,
+  // иначе при медленном products.json на сервер уходит пустая корзина.
+  itemsReady: null,
 };
 
 function saveToStorage() {
@@ -480,13 +483,16 @@ export const cartStore = {
   // Как setLocalItems, но СНАЧАЛА пере-резолвит из каталога, ПОТОМ ставит — ОДИН
   // рендер сразу актуальными данными. Чекаут зовёт это вместо setLocalItems, чтобы
   // первый кадр сводки был верным (без мелькания старой цены → текущей).
-  async setLocalItemsReconciled(items, url) {
+  setLocalItemsReconciled(items, url) {
     const src = Array.isArray(items) ? items : [];
-    const products = await loadCatalogProducts(url || '/data/products.json');
-    const result = reconcileItemsAgainstCatalog(src, products);
-    state.items = result.items;
-    saveToStorage();
-    notify('cart:updated', { items: state.items });
+    const load = loadCatalogProducts(url || '/data/products.json').then((products) => {
+      const result = reconcileItemsAgainstCatalog(src, products);
+      state.items = result.items;
+      saveToStorage();
+      notify('cart:updated', { items: state.items });
+    });
+    state.itemsReady = load.catch(() => {});
+    return load;
   },
 
   // Публичная ре-синхронизация позиций из ответа сервера (плоский order с items).
@@ -521,10 +527,11 @@ export const cartStore = {
       if (notify_ && existing) notify('cart:updated', { items: state.items });
       return existing;
     }
-    const lines = paidLines(state.items);
-    if (!lines.length) return null;
-
     const run = (async () => {
+      // Позиции чекаута ещё грузятся из каталога — сначала дождаться их.
+      await state.itemsReady;
+      const lines = paidLines(state.items);
+      if (!lines.length) return null;
       state.cartId = null;
       try { localStorage.removeItem(CART_ID_KEY); } catch (e) {}
       const cartId = await ensureCart();
@@ -550,7 +557,7 @@ export const cartStore = {
     try {
       const cartId = await run;
       // Фоновый синк: перерисовать сводку серверными items (с подарком).
-      if (notify_) notify('cart:updated', { items: state.items });
+      if (notify_ && cartId) notify('cart:updated', { items: state.items });
       return cartId;
     } finally {
       state.syncPromise = null;

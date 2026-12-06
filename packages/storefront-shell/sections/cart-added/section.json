@@ -1,0 +1,9 @@
+{
+  "sdk": 1,
+  "name": "cart-added",
+  "kind": "section",
+  "title": "Товар добавлен в корзину",
+  "role": "cart-added",
+  "wrapper": [],
+  "uses": ["cart"]
+}

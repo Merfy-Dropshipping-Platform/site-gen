@@ -1,0 +1,30 @@
+{
+  "head": {
+    "lang": "ru-RU",
+    "title": "Стенд Nova",
+    "description": "Магазин-стенд новой темы",
+    "keywords": "шарфы, лён",
+    "canonical": "https://nova-stand.example/",
+    "favicon": "data:,",
+    "configHtml": "<script type=\"application/json\" id=\"merfy-config\">{\"v\":1}</script>",
+    "fontsCss": "",
+    "baseCss": "",
+    "fontPreload": "",
+    "tokensCss": ":root{--color-primary:#1f6feb}",
+    "codeHtml": "",
+    "social": {
+      "type": "website",
+      "siteName": "Стенд Nova",
+      "locale": "ru_RU",
+      "image": "https://nova-stand.example/logo.png",
+      "card": "summary"
+    }
+  },
+  "shop": {
+    "name": "Стенд Nova"
+  },
+  "year": 2026,
+  "header": [],
+  "sections": [],
+  "footer": []
+}

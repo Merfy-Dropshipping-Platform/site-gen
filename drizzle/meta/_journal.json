@@ -131,15 +131,169 @@
     {
       "idx": 18,
       "version": "7",
-      "when": 1791936000000,
-      "tag": "0027_blogs",
+      "when": 1790222400000,
+      "tag": "0018_site_lifecycle",
       "breakpoints": true
     },
     {
       "idx": 19,
       "version": "7",
+      "when": 1790226000000,
+      "tag": "0019_theme_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1790400000000,
+      "tag": "0020_revision_kind_and_history_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1791417600000,
+      "tag": "0021_storefront_builder",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1791504000000,
+      "tag": "0022_storefront_release_hold",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1791590400000,
+      "tag": "0023_storefront_next_build",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1791676800000,
+      "tag": "0024_storefront_section",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1791763200000,
+      "tag": "0025_storefront_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1791849600000,
+      "tag": "0026_storefront_section_error",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1791936000000,
+      "tag": "0027_blogs",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
       "when": 1792022400000,
       "tag": "0028_publications_section_blogs",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1792108800000,
+      "tag": "0029_storefront_section_render",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1792195200000,
+      "tag": "0030_storefront_section_error_render",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1792281600000,
+      "tag": "0031_storefront_section_token_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1792368000000,
+      "tag": "0032_storefront_section_script_meta",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1792454400000,
+      "tag": "0033_storefront_section_published_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1792540800000,
+      "tag": "0034_storefront_release_section",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1792627200000,
+      "tag": "0035_storefront_section_store",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1792713600000,
+      "tag": "0036_site_published_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1792800000000,
+      "tag": "0037_storefront_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1792886400000,
+      "tag": "0038_storefront_section_library_base",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1792972800000,
+      "tag": "0039_site_revision_idempotency_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1793059200000,
+      "tag": "0040_storefront_published_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1793145600000,
+      "tag": "0041_design_looks",
       "breakpoints": true
     }
   ]

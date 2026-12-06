@@ -22,8 +22,16 @@ import {
   varchar,
   uniqueIndex,
   index,
+  bigint,
+  check,
   primaryKey,
+  real,
+  serial,
+  uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+// Состояния саги рождения магазина объявлены в одном месте — в модуле саги.
+import type { LifecycleState } from "../store/lifecycle/store-lifecycle";
 
 export const publicationStatusEnum = pgEnum("publication_status", [
   "draft",
@@ -70,6 +78,13 @@ export const theme = pgTable("theme", {
   presetVersion: integer("preset_version").default(1).notNull(),
   createdAt: timestamp("created_at").$defaultFn(() => new Date()),
   updatedAt: timestamp("updated_at").$defaultFn(() => new Date()),
+  // Этап 3, кусок 3.4 (каталог тем, И5). Владелец темы: NULL — тема
+  // платформы, иначе tenantId мерчанта (своя тема — позже, вместе с MCP).
+  ownerTenantId: text("owner_tenant_id"),
+  // Основа своей темы: NULL — тема сама себе основа (пакет packages/theme-<id>).
+  baseThemeId: text("base_theme_id"),
+  // «Подходит для» (Merfy Docs): список строк для каталога кабинета и агента.
+  fitsFor: jsonb("fits_for").$type<string[]>(),
 });
 
 export const site = pgTable("site", {
@@ -98,6 +113,12 @@ export const site = pgTable("site", {
    */
   themeAppliedAt: timestamp("theme_applied_at"),
   currentRevisionId: text("current_revision_id"),
+  /**
+   * Ревизия, которую последний раз опубликовали через `sites.publish`
+   * (проверка публикации, 16.11): проверка смотрит только изменённое с неё.
+   * Пусто — через проверку ещё не публиковали: проверяется весь магазин.
+   */
+  publishedRevisionId: text("published_revision_id"),
   createdAt: timestamp("created_at")
     .$defaultFn(() => new Date())
     .notNull(),
@@ -140,10 +161,13 @@ export const site = pgTable("site", {
   }>(),
   // Настройки магазина (checkout, регистрация и т.д.)
   settings: jsonb("settings").$type<{
-    requireCustomerAuth?: boolean;                          // блок 1
-    addressRequired?: boolean;                              // блок 2: full→true, none→false
-    contactMethod?: "email-phone" | "email";               // блок 3
+    requireCustomerAuth?: boolean; // блок 1
+    addressRequired?: boolean; // блок 2: full→true, none→false
+    contactMethod?: "email-phone" | "email"; // блок 3
     customerNameMode?: "name-surname" | "surname" | "name"; // блок 4
+    // Своя подпись под подвалом: мерчант правит её в карточке темы (кабинет); пусто или стандартный текст платформы —
+    // подвал показывает «Разработано на Merfy» ссылкой (footer-data.ts пяти тем, shop.signature новой темы).
+    themeBrandName?: string;
   }>(),
   // Закреплённая версия темы (e.g. "1.2.0"). Null = использовать latest.
   themeVersion: text("theme_version"),
@@ -158,6 +182,20 @@ export const site = pgTable("site", {
   // 'document' (DocumentAdapter, путь конструктора без изменений). 'delta'
   // зарезервировано под модель слоёв (merfy-mcp/docs/plans/2026-09-21-deltas-and-port.md §5).
   contentModel: text("content_model").notNull().default("document"),
+  // Этап 3 (merfy-mcp/docs/plans/2026-09-24-stage3-store-commands-saga.md, И3):
+  // состояние рождения магазина — сага reserved → seeded → provisioned → ready
+  // (+ failed). Заполняется ТОЛЬКО у магазинов, рождённых командой CreateStore;
+  // у старых — NULL, без backfill: их по-прежнему ведут старые cron
+  // (site-provisioning.scheduler), а доводчик саги (src/store/lifecycle/)
+  // берёт только непустые. Не путать со `status` — это про публикацию.
+  lifecycle: text("lifecycle").$type<LifecycleState>(),
+  // Причина последнего провала шага саги ("provision: REG.RU timeout").
+  lifecycleError: text("lifecycle_error"),
+  // Провалов подряд; сбрасывается при успехе шага.
+  lifecycleAttempts: integer("lifecycle_attempts"),
+  // Не раньше этого времени доводчик берёт строку: пауза повтора или аренда
+  // идущего прохода. NULL — строку можно брать сразу.
+  lifecycleNextAt: timestamp("lifecycle_next_at", { withTimezone: true }),
 });
 
 export const siteDomain = pgTable("site_domain", {
@@ -174,16 +212,35 @@ export const siteDomain = pgTable("site_domain", {
   verifiedAt: timestamp("verified_at"),
 });
 
-export const siteRevision = pgTable("site_revision", {
-  id: text("id").primaryKey(),
-  siteId: text("site_id").notNull(),
-  data: jsonb("data"),
-  meta: jsonb("meta"),
-  createdAt: timestamp("created_at")
-    .$defaultFn(() => new Date())
-    .notNull(),
-  createdBy: text("created_by"),
-});
+export const siteRevision = pgTable(
+  "site_revision",
+  {
+    id: text("id").primaryKey(),
+    siteId: text("site_id").notNull(),
+    data: jsonb("data"),
+    meta: jsonb("meta"),
+    // R3 (drizzle/0020): вид ревизии — колонка вместо meta->>'kind'
+    // (content/revision-kinds.ts). NULL — обычная версия магазина;
+    // 'client-snapshot' — служебная база слияния (никогда не текущая).
+    // DocumentAdapter.commit() пишет обе копии на время выкатки.
+    kind: text("kind"),
+    createdAt: timestamp("created_at")
+      .$defaultFn(() => new Date())
+      .notNull(),
+    createdBy: text("created_by"),
+    // Ключ от повторов записи агента (этап 3, К3; drizzle/0039): повтор с тем
+    // же ключом получает ответ, сохранённый в meta.reply, и ничего не пишет.
+    // NULL — запись без ключа (конструктор, служебные снимки).
+    idempotencyKey: text("idempotency_key"),
+  },
+  (table) => ({
+    siteIdempotencyKeyUniq: uniqueIndex(
+      "idx_site_revision_site_idempotency_key",
+    )
+      .on(table.siteId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
+  }),
+);
 
 /**
  * Live media slots — merchant uploads from the constructor keyed by
@@ -537,3 +594,395 @@ export const siteThemeMigrations = pgTable(
 
 export type SiteThemeMigration = typeof siteThemeMigrations.$inferSelect;
 export type NewSiteThemeMigration = typeof siteThemeMigrations.$inferInsert;
+
+/**
+ * Сборщик магазинов новой темы (drizzle/0021, пакет packages/storefront-builder;
+ * merfy-mcp/docs/plans/storefront-shell/06-builder-queue/design.md). Пишет и
+ * читает их только сборщик — условными UPDATE … RETURNING; здесь схема, чтобы
+ * drizzle-kit видел таблицы.
+ *
+ * storefront_shop — строка магазина: идёт ли сборка (state), номер сборки,
+ * замок со сроком (lease_until), «ещё раз» (pending — событий ждут следующей
+ * сборки), повтор упавшей (attempt, retry_at), «остановлено» и held — выпуск
+ * темы ждёт места (drizzle/0022, предел K).
+ */
+export const storefrontShop = pgTable(
+  "storefront_shop",
+  {
+    siteId: text("site_id").primaryKey(),
+    state: text("state").default("idle").notNull(),
+    build: bigint("build", { mode: "number" }).default(0).notNull(),
+    priority: integer("priority").default(0).notNull(),
+    events: integer("events").default(0).notNull(),
+    eventAt: timestamp("event_at", { withTimezone: true }),
+    queuedAt: timestamp("queued_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    attempt: integer("attempt").default(0).notNull(),
+    retryAt: timestamp("retry_at", { withTimezone: true }),
+    pending: integer("pending").default(0).notNull(),
+    pendingPriority: integer("pending_priority").default(0).notNull(),
+    pendingEventAt: timestamp("pending_event_at", { withTimezone: true }),
+    error: text("error"),
+    // Номер следующей сборки в резерве: публикация, вставшая в «ещё раз»,
+    // сразу знает номер своей сборки (drizzle/0023).
+    nextBuild: bigint("next_build", { mode: "number" }),
+    // Кто нажал публикацию: в идущей или ждущей в очереди сборке и в «ещё
+    // раз» (drizzle/0040) — доезжает до события аудита `publishedBy`.
+    publishedBy: text("published_by"),
+    pendingPublishedBy: text("pending_published_by"),
+  },
+  (table) => ({
+    stateCheck: check(
+      "storefront_shop_state_check",
+      sql`${table.state} IN ('idle', 'busy', 'retrying', 'stopped', 'held')`,
+    ),
+  }),
+);
+
+/** storefront_build — строка на каждую сборку: время правки, постановки, старта и конца, итог, время шагов. */
+export const storefrontBuild = pgTable(
+  "storefront_build",
+  {
+    siteId: text("site_id").notNull(),
+    build: bigint("build", { mode: "number" }).notNull(),
+    attempt: integer("attempt").notNull(),
+    priority: integer("priority").notNull(),
+    events: integer("events").notNull(),
+    eventAt: timestamp("event_at", { withTimezone: true }).notNull(),
+    queuedAt: timestamp("queued_at", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }).notNull(),
+    outcome: text("outcome").notNull(),
+    steps: jsonb("steps").notNull(),
+    error: text("error"),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.siteId, table.build] }),
+    finishedAtIdx: index("idx_storefront_build_finished_at").on(
+      table.finishedAt,
+    ),
+  }),
+);
+
+/**
+ * Выпуск волнами (drizzle/*_storefront_release.sql, блок 10;
+ * merfy-mcp/docs/plans/storefront-shell/10-theme-release/design.md, раздел 4).
+ * Пишут команда выпуска (packages/storefront-builder/scripts/theme-release.ts)
+ * и ведущий волн сборщика — условными UPDATE … RETURNING; здесь схема, чтобы
+ * drizzle-kit видел таблицы.
+ *
+ * storefront_release — выпуск: вид и предмет, версии «с» и «на», отпечаток
+ * версии, контур, кто запустил, состояние, текущая волна и время следующей,
+ * причина остановки, отчёт. Один активный выпуск на контуре — частичный
+ * уникальный индекс.
+ */
+export const storefrontRelease = pgTable(
+  "storefront_release",
+  {
+    id: serial("id").primaryKey(),
+    kind: text("kind").notNull(),
+    subject: text("subject").notNull(),
+    fromVersion: text("from_version").notNull(),
+    toVersion: text("to_version").notNull(),
+    toHash: text("to_hash").notNull(),
+    contour: text("contour").notNull(),
+    startedBy: text("started_by").notNull(),
+    status: text("status").notNull(),
+    wave: integer("wave").default(0).notNull(),
+    nextWaveAt: timestamp("next_wave_at", { withTimezone: true }),
+    stopReason: text("stop_reason"),
+    report: jsonb("report")
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    kindCheck: check(
+      "storefront_release_kind_check",
+      sql`${table.kind} IN ('theme', 'platform', 'extension', 'section')`,
+    ),
+    statusCheck: check(
+      "storefront_release_status_check",
+      sql`${table.status} IN ('planning', 'queued', 'testing', 'awaiting', 'waves', 'finished', 'stopped', 'reverted')`,
+    ),
+    activeIdx: uniqueIndex("idx_storefront_release_active")
+      .on(table.contour)
+      .where(
+        sql`${table.status} IN ('planning', 'testing', 'awaiting', 'waves')`,
+      ),
+    subjectIdx: index("idx_storefront_release_subject").on(
+      table.kind,
+      table.subject,
+      table.contour,
+      table.status,
+    ),
+  }),
+);
+
+/**
+ * storefront_release_shop — магазин выпуска: волна и место в ней, состояние,
+ * сборки до и после, версия до, паспорта до и после, вердикт проверки и
+ * ошибка. Пишут те же: команда выпуска (planning) и ведущий волн.
+ */
+export const storefrontReleaseShop = pgTable(
+  "storefront_release_shop",
+  {
+    releaseId: integer("release_id")
+      .notNull()
+      .references(() => storefrontRelease.id, { onDelete: "cascade" }),
+    siteId: text("site_id").notNull(),
+    wave: integer("wave").notNull(),
+    position: integer("position").notNull(),
+    status: text("status").default("waiting").notNull(),
+    buildBefore: bigint("build_before", { mode: "number" }),
+    buildAfter: bigint("build_after", { mode: "number" }),
+    versionBefore: text("version_before"),
+    passportBefore: jsonb("passport_before"),
+    passportAfter: jsonb("passport_after"),
+    verdict: text("verdict"),
+    error: text("error"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "storefront_release_shop_pk",
+      columns: [table.releaseId, table.siteId],
+    }),
+    statusCheck: check(
+      "storefront_release_shop_status_check",
+      sql`${table.status} IN ('waiting', 'before', 'building', 'checking', 'done', 'skipped', 'broken', 'reverted')`,
+    ),
+    waveIdx: index("idx_storefront_release_shop_wave").on(
+      table.releaseId,
+      table.wave,
+      table.status,
+    ),
+    siteIdx: index("idx_storefront_release_shop_site_id").on(table.siteId),
+  }),
+);
+
+/**
+ * storefront_section — реестр секций витрины (блок 7, С7-10 Б, С7-20 Б): строка на каждую принятую правку секции или
+ * глобального скрипта любого автора. Выпуски платформы, темы и расширения подписаны версией (release); у своей секции
+ * магазина — draft (текущая правка) и published (на витрине). Запросы — пакет @merfy/storefront-sections (drizzle/0024).
+ */
+export const storefrontSection = pgTable(
+  "storefront_section",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    kind: text("kind").notNull(),
+    author: text("author").notNull(),
+    owner: text("owner").notNull(),
+    release: text("release"),
+    sourceHash: text("source_hash").notNull(),
+    contentHash: text("content_hash").notNull(),
+    manifest: jsonb("manifest").notNull(),
+    source: jsonb("source").notNull(),
+    template: text("template").notNull(),
+    style: text("style").notNull(),
+    script: text("script"),
+    scriptHash: text("script_hash"),
+    warnings: jsonb("warnings")
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    draft: boolean("draft").default(false).notNull(),
+    published: boolean("published").default(false).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    kindCheck: check(
+      "storefront_section_kind_check",
+      sql`${table.kind} IN ('section', 'global', 'store')`,
+    ),
+    authorCheck: check(
+      "storefront_section_author_check",
+      sql`${table.author} IN ('platform', 'theme', 'shop', 'extension')`,
+    ),
+    releaseCheck: check(
+      "storefront_section_release_check",
+      sql`(${table.author} = 'shop') = (${table.release} IS NULL)`,
+    ),
+    scriptCheck: check(
+      "storefront_section_script_check",
+      sql`(${table.script} IS NULL) = (${table.scriptHash} IS NULL)`,
+    ),
+    flagsCheck: check(
+      "storefront_section_flags_check",
+      sql`${table.author} = 'shop' OR NOT (${table.draft} OR ${table.published})`,
+    ),
+    releaseIdx: uniqueIndex("idx_storefront_section_release")
+      .on(table.author, table.owner, table.name, table.release)
+      .where(sql`${table.release} IS NOT NULL`),
+    draftIdx: uniqueIndex("idx_storefront_section_draft")
+      .on(table.owner, table.name)
+      .where(sql`${table.draft}`),
+    publishedIdx: uniqueIndex("idx_storefront_section_published")
+      .on(table.owner, table.name)
+      .where(sql`${table.published}`),
+    ownerNameIdx: index("idx_storefront_section_owner_name").on(
+      table.author,
+      table.owner,
+      table.name,
+      table.createdAt,
+    ),
+  }),
+);
+
+/**
+ * storefront_section_error — ошибки секций витрины из браузеров (блок 11 «Каркаса витрины», часть 4): строка на
+ * магазин, секцию, отпечаток скрипта, стадию, текст и минуту приёма; повтор — count. Автор, владелец и выпуск — из
+ * storefront_section. Пишет и читает сборщик витрин (packages/storefront-builder/src/section-error-store.ts).
+ * Стадии render* — ошибки рендера секции на сервере (блок 2 «Секций и SDK», drizzle/0030): в script_hash — render_hash.
+ */
+export const storefrontSectionError = pgTable(
+  "storefront_section_error",
+  {
+    siteId: text("site_id").notNull(),
+    section: text("section").notNull(),
+    scriptHash: text("script_hash").notNull(),
+    author: text("author").notNull(),
+    owner: text("owner").notNull(),
+    release: text("release"),
+    stage: text("stage").notNull(),
+    message: text("message").notNull(),
+    minute: timestamp("minute", { withTimezone: true }).notNull(),
+    count: integer("count").default(1).notNull(),
+  },
+  (table) => ({
+    stageCheck: check(
+      "storefront_section_error_stage_check",
+      sql`${table.stage} IN ('load', 'define', 'mount', 'unmount', 'runtime', 'render', 'render-timeout', 'render-output', 'render-memory', 'render-denied')`,
+    ),
+    countCheck: check(
+      "storefront_section_error_count_check",
+      sql`${table.count} > 0`,
+    ),
+    keyIdx: uniqueIndex("idx_storefront_section_error_key").on(
+      table.siteId,
+      table.section,
+      table.scriptHash,
+      table.stage,
+      table.minute,
+      table.message,
+    ),
+    minuteIdx: index("idx_storefront_section_error_minute").on(table.minute),
+  }),
+);
+
+/**
+ * storefront_audit — аудит опубликованных страниц после публикации (drizzle/0037, место проверок `audit`): строка на
+ * магазин, сборку и страницу. Lighthouse по опубликованной странице: оценка, LCP, FCP, TBT, CLS, Speed Index, главный
+ * элемент первого экрана и его секция, главные возможности. previous — метрики прошлого аудита той же страницы,
+ * findings — находки «стало хуже». status failed — «не отработал», причина в reason. Пишет и читает сборщик витрин
+ * (packages/storefront-builder/src/audit/store.ts).
+ */
+export const storefrontAudit = pgTable(
+  "storefront_audit",
+  {
+    siteId: text("site_id").notNull(),
+    build: bigint("build", { mode: "number" }).notNull(),
+    path: text("path").notNull(),
+    pageId: text("page_id").notNull(),
+    status: text("status").notNull(),
+    reason: text("reason"),
+    perf: real("perf"),
+    lcpMs: integer("lcp_ms"),
+    fcpMs: integer("fcp_ms"),
+    tbtMs: integer("tbt_ms"),
+    cls: real("cls"),
+    siMs: integer("si_ms"),
+    lcpElement: text("lcp_element"),
+    lcpSection: text("lcp_section"),
+    opportunities: jsonb("opportunities")
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    previous: jsonb("previous"),
+    findings: jsonb("findings")
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    measuredAt: timestamp("measured_at", { withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.siteId, table.build, table.path] }),
+    statusCheck: check(
+      "storefront_audit_status_check",
+      sql`${table.status} IN ('done', 'failed')`,
+    ),
+    pathIdx: index("idx_storefront_audit_site_path").on(
+      table.siteId,
+      table.path,
+      table.measuredAt,
+    ),
+    pageIdx: index("idx_storefront_audit_site_page").on(
+      table.siteId,
+      table.pageId,
+      table.measuredAt,
+    ),
+  }),
+);
+
+/**
+ * design_looks — «Дизайн по ссылке» (drizzle/0041, контракт reports/vizi-design-copy/contract.md, раздел 3): снятые
+ * проверяющим процессом стиль, контур и (для своего сайта) содержимое чужой страницы. tool, toolVersion и raw — только
+ * для разбора и стенда, агенту и мерчанту не отдаются (design.getLook их не возвращает). Чистка старше 30 дней —
+ * src/design/design.store.ts.
+ */
+export const designLooks = pgTable(
+  "design_looks",
+  {
+    id: uuid("id").primaryKey(),
+    siteId: text("site_id").notNull(),
+    url: text("url").notNull(),
+    finalUrl: text("final_url").notNull(),
+    tool: text("tool").notNull(),
+    toolVersion: text("tool_version").notNull(),
+    outlineTool: text("outline_tool").notNull(),
+    style: jsonb("style").notNull(),
+    outline: jsonb("outline").notNull(),
+    content: jsonb("content"),
+    raw: jsonb("raw")
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    ms: integer("ms").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    siteCreatedIdx: index("idx_design_looks_site_id_created_at").on(
+      table.siteId,
+      table.createdAt,
+    ),
+    createdIdx: index("idx_design_looks_created_at").on(table.createdAt),
+  }),
+);
+
+/**
+ * design_owned_sites — мерчант подтвердил, что сайт его («Да, сайт мой»): тогда снятие несёт тексты и фото. Домен —
+ * нижний регистр, без www. и точки в конце (так нормализует шлюз).
+ */
+export const designOwnedSites = pgTable(
+  "design_owned_sites",
+  {
+    siteId: text("site_id").notNull(),
+    domain: text("domain").notNull(),
+    userId: text("user_id").notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.siteId, table.domain] }),
+  }),
+);

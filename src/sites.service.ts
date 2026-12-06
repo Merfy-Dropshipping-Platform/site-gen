@@ -21,13 +21,14 @@ import * as fs from "fs";
 import * as path from "path";
 import * as fsp from "fs/promises";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, eq, ilike, or, sql } from "drizzle-orm";
+import { and, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import {
   COOLIFY_RMQ_SERVICE,
+  COOLIFY_RPC_TIMEOUT_MS,
   PG_CONNECTION,
   CENTRAL_PROXY_APP_SENTINEL,
 } from "./constants";
-import { buildSiteHost, buildSitePublicUrl } from "./common/site-domain";
+import { buildSiteHost } from "./common/site-domain";
 import * as schema from "./db/schema";
 import { SiteGeneratorService } from "./generator/generator.service";
 import { SitesEventsService } from "./events/events.service";
@@ -37,13 +38,29 @@ import { DomainClient } from "./domain";
 import { BillingClient, isStorefrontSuspended } from "./billing/billing.client";
 import { BuildQueuePublisher } from "./rabbitmq/build-queue.service";
 import { ActivityLogPublisher } from "./activity-log/activity-log.publisher";
-import { getPageResolver } from "./themes/page-resolver-instance";
-import { getThemeManifest } from "./themes/theme-manifest-loader";
 import { insertDefaultBlog } from "./publications/blogs.service";
+import { StorefrontHandoff } from "./storefront-handoff/storefront-handoff.service";
+import {
+  finishedBuildStatus,
+  parseStorefrontBuildNumber,
+  pendingBuildStatus,
+  settlePausedStatus,
+  type StorefrontBuildStatus,
+} from "./storefront-handoff/storefront-build-status";
+import { StorefrontBuilderClient } from "./storefront-preview/storefront-builder.client";
 import { StoreContentService, resolveStoreContent } from "./content/store-content.service";
-import type { StoreContent, StoreContentSite } from "./content/store-content.port";
-
-const USE_PAGE_RESOLVER = process.env.USE_PAGE_RESOLVER !== 'false'; // default ON, set to 'false' to disable
+import { rewriteCurrent } from "./content/rewrite-current";
+import { toStoreContentSite } from "./content/store-content.port";
+import { constructorStaleBase } from "./content/constructor-stale-base";
+import type { Writer } from "./content/writer";
+import type {
+  HistoryCursor,
+  StaleBasePolicy,
+  StoreContentSite,
+  UndoScope,
+  WriteActor,
+  WriteSource,
+} from "./content/store-content.port";
 
 function slugify(input: string) {
   return input
@@ -75,6 +92,12 @@ function stableStringify(value: unknown): string {
   });
 }
 
+/** Подпись под подвалом из настроек магазина (themeBrandName); не вписана — пустая строка. */
+function themeBrandNameOf(settings: { themeBrandName?: unknown } | null | undefined): string {
+  const value = settings?.themeBrandName;
+  return typeof value === "string" ? value.trim() : "";
+}
+
 /**
  * Темы, для которых переключение НА них применяет полный канон верстальщиков
  * (defaults/<theme>.json, либо PageResolver+theme.json fallback для rose):
@@ -97,6 +120,10 @@ export const THEMES_RESEED_ON_SWITCH = new Set<string>([
  * Чистое решение «пересеивать ли ревизию при апдейте темы» (без БД — тестируется
  * изолированно). Сохраняет legacy-правила (новый сайт / нет themeSettings /
  * resetContent) и добавляет правило 109: реальный свитч НА тему из allowlist.
+ *
+ * @deprecated Смена темы в PATCH `update()`. Замена — команда `SetTheme`
+ * (`sites.cmd.set_theme`, src/store/theme-switch/). Шлюз переходит на неё
+ * в куске 3.5, код удаляется в уборке 3.9 (план этапа 3).
  */
 export function shouldReseedOnThemeSwitch(p: {
   hasCurrentRevision: boolean;
@@ -141,6 +168,10 @@ export function shouldReseedOnThemeSwitch(p: {
  *
  * Чистая функция без БД — тестируется изолированно, как соседний
  * `shouldReseedOnThemeSwitch`. Сторож: `theme-switch-keeps-user-pages.spec.ts`.
+ *
+ * @deprecated Смена темы в PATCH `update()`. Замена — команда `SetTheme`
+ * (`sites.cmd.set_theme`, src/store/theme-switch/). Шлюз переходит на неё
+ * в куске 3.5, код удаляется в уборке 3.9 (план этапа 3).
  */
 export function carryOverUserPages(prevData: unknown, nextData: unknown): unknown {
   const prev = (prevData ?? {}) as Record<string, any>;
@@ -197,6 +228,10 @@ export function carryOverUserPages(prevData: unknown, nextData: unknown): unknow
  * поэтому список берём с главной и раскладываем во ВСЕ шапки пересеянной
  * ревизии. Пустой список не переносим: пустое меню порты тем рисуют своим
  * демо-меню, переносить нечего.
+ *
+ * @deprecated Смена темы в PATCH `update()`. Замена — команда `SetTheme`
+ * (`sites.cmd.set_theme`, src/store/theme-switch/). Шлюз переходит на неё
+ * в куске 3.5, код удаляется в уборке 3.9 (план этапа 3).
  */
 export function carryOverMenuLinks(
   prevData: unknown,
@@ -249,6 +284,13 @@ export function carryOverMenuLinks(
   return changed ? { ...next, pagesData: nextPages } : nextData;
 }
 
+/** Что нужно, чтобы поставить маршрут хостинга магазина. */
+interface HostingTarget {
+  siteId: string;
+  slug: string | null | undefined;
+  projectUuid: string | null | undefined;
+}
+
 @Injectable()
 export class SitesDomainService {
   private readonly logger = new Logger(SitesDomainService.name);
@@ -292,31 +334,25 @@ export class SitesDomainService {
     // ниже сам строит DocumentAdapter на этом же this.db.
     @Optional()
     private readonly injectedStoreContent?: StoreContentService,
+    // Сборщик витрин (блок 6): события имени и домена магазина новой темы.
+    // Optional — по той же причине, что и выше.
+    @Optional()
+    private readonly storefrontHandoff?: StorefrontHandoff,
+    // Указатель магазина в хранилище витрин — через сборщик (статус сборки с
+    // итогом paused). Optional — по той же причине, что и выше.
+    @Optional()
+    private readonly storefrontBuilder?: StorefrontBuilderClient,
   ) {}
 
-  private storeContentInstance?: StoreContent;
+  // Тип — конкретный класс, не порт StoreContent: R1 добавил на сервис
+  // удобные обёртки (createRevision, buildInitialRevision) сверх контракта
+  // порта (load/save/history/get/rollback), и этому классу они тоже нужны.
+  private storeContentInstance?: StoreContentService;
 
   /** Ленивый фолбэк: вне Nest-контейнера (тесты) строит DocumentAdapter сам
    * (фабрика — content/store-content.service.ts, общая с PreviewController). */
-  private get storeContent(): StoreContent {
+  private get storeContent(): StoreContentService {
     return (this.storeContentInstance ??= resolveStoreContent(this.injectedStoreContent, this.db));
-  }
-
-  /** Подмножество `site`, нужное порту StoreContent (см. store-content.port.ts). */
-  private toStoreContentSite(site: {
-    themeId?: string | null;
-    publicUrl?: string | null;
-    name?: string | null;
-    currentRevisionId?: string | null;
-    contentModel?: string | null;
-  }): StoreContentSite {
-    return {
-      themeId: site.themeId ?? null,
-      publicUrl: site.publicUrl ?? null,
-      name: site.name ?? null,
-      currentRevisionId: site.currentRevisionId ?? null,
-      contentModel: site.contentModel ?? null,
-    };
   }
 
   /**
@@ -326,7 +362,7 @@ export class SitesDomainService {
   private async callCoolify<T = any>(pattern: string, data: any): Promise<T> {
     const result = await firstValueFrom(
       this.coolifyClient.send(pattern, data).pipe(
-        timeout(30000),
+        timeout(COOLIFY_RPC_TIMEOUT_MS),
         catchError((err) =>
           of({ success: false, message: err?.message || "rpc_timeout" }),
         ),
@@ -565,6 +601,10 @@ export class SitesDomainService {
    * `user.listener.ts`) to kick off the slow path via RMQ. For admin/cron
    * paths that need the final publicUrl synchronously, use the `create()`
    * facade instead.
+   *
+   * @deprecated Замена — команда `CreateStore` (`sites.cmd.create_store`,
+   * src/store/commands/create-store.command.ts). Регистрация уже на ней; шлюз
+   * переходит в куске 3.5, код удаляется в уборке 3.9 (план этапа 3).
    */
   async reserve(params: {
     tenantId: string;
@@ -702,6 +742,10 @@ export class SitesDomainService {
    * by the 3s REG.RU saga. The RMQ hop provides crash-safety: if site-gen
    * is restarted between reserve and provision, the broker redelivers the
    * message.
+   *
+   * @deprecated Никем не вызывается: регистрация идёт через `CreateStore`,
+   * провижининг ведёт сага рождения (src/store/lifecycle/). Удаляется вместе с
+   * обработчиком `sites.site.provision_requested` в уборке 3.9 (план этапа 3).
    */
   triggerAsyncProvisioning(
     siteId: string,
@@ -736,7 +780,15 @@ export class SitesDomainService {
     tenantId: string,
     companyName?: string,
     skipCoolify?: boolean,
-  ): Promise<{ publicUrl: string | undefined }> {
+  ): Promise<{
+    publicUrl: string | undefined;
+    /**
+     * Что не получилось в ЭТОМ вызове: домен (REG.RU через domain-сервис) и/или
+     * проект Coolify. Раньше это уходило только в лог; сага рождения (этап 3)
+     * кладёт причину в `lifecycle_error`. Старые вызывающие поле игнорируют.
+     */
+    failures?: Partial<Record<"domain" | "project", string>>;
+  }> {
     const existingRows = await this.db
       .select({
         domainId: schema.site.domainId,
@@ -759,6 +811,7 @@ export class SitesDomainService {
     if (existing.domainId && existing.coolifyProjectUuid) {
       return { publicUrl: existing.publicUrl ?? undefined };
     }
+    const failures: Partial<Record<"domain" | "project", string>> = {};
 
     let domainId: string | undefined = existing.domainId ?? undefined;
     let publicUrl: string | undefined = existing.publicUrl ?? undefined;
@@ -775,7 +828,7 @@ export class SitesDomainService {
     const provisioningStartedAt = Date.now();
     const [domainSettled, projectSettled] = await Promise.allSettled([
       needsDomain
-        ? this.domainClient.generateSubdomain(tenantId)
+        ? this.domainClient.generateSubdomain(tenantId, siteId)
         : Promise.resolve(null),
       needsProject
         ? this.getOrCreateTenantProject(tenantId, companyName)
@@ -794,8 +847,10 @@ export class SitesDomainService {
         );
       } else if (domainSettled.status === "rejected") {
         const reason = domainSettled.reason;
+        failures.domain =
+          reason instanceof Error ? reason.message : String(reason);
         this.logger.warn(
-          `finishProvisioning: Domain Service failed for site ${siteId}: ${reason instanceof Error ? reason.message : reason}`,
+          `finishProvisioning: Domain Service failed for site ${siteId}: ${failures.domain}`,
         );
       }
     }
@@ -808,8 +863,10 @@ export class SitesDomainService {
         );
       } else if (projectSettled.status === "rejected") {
         const reason = projectSettled.reason;
+        failures.project =
+          reason instanceof Error ? reason.message : String(reason);
         this.logger.warn(
-          `finishProvisioning: Coolify project failed for site ${siteId}: ${reason instanceof Error ? reason.message : reason}`,
+          `finishProvisioning: Coolify project failed for site ${siteId}: ${failures.project}`,
         );
       }
     }
@@ -818,21 +875,32 @@ export class SitesDomainService {
       `finishProvisioning: parallel provisioning for site ${siteId} took ${Date.now() - provisioningStartedAt}ms (domain=${needsDomain}, project=${needsProject})`,
     );
 
-    // UPDATE site with resolved fields (partial updates ok — reaper will retry missing bits)
-    await this.db
-      .update(schema.site)
-      .set({
-        domainId,
-        publicUrl,
-        storageSlug,
-        coolifyProjectUuid,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.site.id, siteId));
+    // Условная запись (этап 3, М1): поле пишется, только если его ещё никто
+    // не записал. Два провижинера на одной строке (истекла аренда доводчика,
+    // событие + reaper) — побеждает первый; второй свою находку не пишет,
+    // оставляет в логе (его поддомен — сирота в domain-сервисе) и дальше
+    // работает со значениями победителя. Частичная запись по-прежнему ок —
+    // недостающее доделает следующий проход.
+    const lost = await this.writeProvisioningIfEmpty(siteId, {
+      domain: this.obtained(needsDomain, domainSettled)
+        ? { domainId, publicUrl, storageSlug }
+        : null,
+      project: this.obtained(needsProject, projectSettled)
+        ? { coolifyProjectUuid }
+        : null,
+    });
+    if (lost.length) {
+      this.logger.warn(
+        `finishProvisioning: site ${siteId} проиграл гонку за ${lost.join(", ")} — поле уже записал другой провижинер; своё не записано (domainId=${domainId}, coolifyProjectUuid=${coolifyProjectUuid})`,
+      );
+      ({ domainId, publicUrl, storageSlug, coolifyProjectUuid } =
+        await this.readProvisioning(siteId));
+    }
 
     // Record initial domain in history — SELECT-before-INSERT guard
-    // (no unique constraint on siteDomainHistory(siteId, domainId))
-    if (domainId && publicUrl) {
+    // (no unique constraint on siteDomainHistory(siteId, domainId)). Проиграл
+    // домен — историю пишет победитель, второй не дублирует.
+    if (domainId && publicUrl && !lost.includes("domain")) {
       const subdomainName = publicUrl
         .replace(/^https?:\/\//, "")
         .replace(/\/$/, "");
@@ -871,8 +939,197 @@ export class SitesDomainService {
       });
     }
 
-    return { publicUrl };
+    return { publicUrl, failures };
   }
+
+  /** Вызов провижининга был нужен и вернул значение. */
+  private obtained(
+    needed: boolean,
+    settled: PromiseSettledResult<unknown>,
+  ): boolean {
+    return needed && settled.status === "fulfilled" && Boolean(settled.value);
+  }
+
+  /**
+   * Пишет группы полей провижининга, только если их поле-признак ещё пусто
+   * (`domain_id` / `coolify_project_uuid`). Возвращает группы, где запись
+   * опоздала: поле уже записал кто-то другой.
+   */
+  private async writeProvisioningIfEmpty(
+    siteId: string,
+    parts: {
+      domain: {
+        domainId?: string;
+        publicUrl?: string;
+        storageSlug?: string;
+      } | null;
+      project: { coolifyProjectUuid?: string } | null;
+    },
+  ): Promise<Array<"domain" | "project">> {
+    const groups = [
+      { name: "domain", guard: schema.site.domainId, values: parts.domain },
+      {
+        name: "project",
+        guard: schema.site.coolifyProjectUuid,
+        values: parts.project,
+      },
+    ] as const;
+    const lost: Array<"domain" | "project"> = [];
+    for (const group of groups) {
+      if (!group.values) continue;
+      const written = await this.db
+        .update(schema.site)
+        .set({ ...group.values, updatedAt: new Date() })
+        .where(and(eq(schema.site.id, siteId), isNull(group.guard)))
+        .returning({ id: schema.site.id });
+      if (!written.length) lost.push(group.name);
+    }
+    return lost;
+  }
+
+  /** Поля провижининга строки как есть — после проигранной гонки. */
+  private async readProvisioning(siteId: string): Promise<{
+    domainId?: string;
+    publicUrl?: string;
+    storageSlug?: string;
+    coolifyProjectUuid?: string;
+  }> {
+    const [row] = await this.db
+      .select({
+        domainId: schema.site.domainId,
+        publicUrl: schema.site.publicUrl,
+        storageSlug: schema.site.storageSlug,
+        coolifyProjectUuid: schema.site.coolifyProjectUuid,
+      })
+      .from(schema.site)
+      .where(eq(schema.site.id, siteId))
+      .limit(1);
+    return {
+      domainId: row?.domainId ?? undefined,
+      publicUrl: row?.publicUrl ?? undefined,
+      storageSlug: row?.storageSlug ?? undefined,
+      coolifyProjectUuid: row?.coolifyProjectUuid ?? undefined,
+    };
+  }
+
+  /**
+   * Маршрут хостинга магазина — шаг `route` саги рождения (этап 3, кусок 3.1).
+   *
+   * То же, что reaper делал для старых магазинов (`migrateOrphanedSites`, шаг
+   * 3): роутер центрального прокси или per-site app. Идемпотентно: app уже
+   * записан — ничего не делает. Запись условная (`coolify_app_uuid IS NULL`) —
+   * не перетирает app, который успела записать параллельная публикация.
+   * Провал не бросает — возвращает причину, её сага кладёт в `lifecycle_error`.
+   */
+  /** Маршрут магазина — центральный прокси, а не приложение на магазин (`SITES_USE_CENTRAL_PROXY`). */
+  usesCentralProxy(): boolean {
+    return this.deployments.centralProxyEnabled;
+  }
+
+  async ensureSiteHosting(
+    siteId: string,
+  ): Promise<{ coolifyAppUuid: string | null; error?: string }> {
+    const [site] = await this.db
+      .select({
+        coolifyAppUuid: schema.site.coolifyAppUuid,
+        coolifyProjectUuid: schema.site.coolifyProjectUuid,
+        publicUrl: schema.site.publicUrl,
+        storageSlug: schema.site.storageSlug,
+      })
+      .from(schema.site)
+      .where(eq(schema.site.id, siteId))
+      .limit(1);
+    if (!site) return { coolifyAppUuid: null, error: "site_not_found" };
+    if (site.coolifyAppUuid) return { coolifyAppUuid: site.coolifyAppUuid };
+
+    const slug =
+      site.storageSlug ||
+      (site.publicUrl
+        ? this.storage.extractSubdomainSlug(site.publicUrl)
+        : null);
+    const hosting = await this.resolveSiteHosting({
+      siteId,
+      slug,
+      projectUuid: site.coolifyProjectUuid,
+    });
+    if (!hosting.coolifyAppUuid) return hosting;
+
+    await this.db
+      .update(schema.site)
+      .set({ coolifyAppUuid: hosting.coolifyAppUuid, updatedAt: new Date() })
+      .where(
+        and(eq(schema.site.id, siteId), isNull(schema.site.coolifyAppUuid)),
+      );
+    return hosting;
+  }
+
+  /**
+   * Роутер центрального прокси (SITES_USE_CENTRAL_PROXY) или per-site static
+   * app в проекте тенанта. Общий код reaper и саги; в строку не пишет —
+   * возвращает app для записи или причину провала. Режимы — таблица
+   * `hostingModes`, провал любого — одной веткой ниже.
+   */
+  private async resolveSiteHosting(params: HostingTarget): Promise<{
+    coolifyAppUuid: string | null;
+    error?: string;
+  }> {
+    if (!params.slug)
+      return { coolifyAppUuid: null, error: "no storage slug yet" };
+    const mode = this.deployments.centralProxyEnabled
+      ? "centralProxy"
+      : "perSite";
+    try {
+      const coolifyAppUuid = await this.hostingModes[mode]({
+        ...params,
+        slug: params.slug,
+      });
+      this.logger.log(
+        `Site ${params.siteId}: hosting (${mode}) ready for ${buildSiteHost(params.slug)} — app ${coolifyAppUuid}`,
+      );
+      return { coolifyAppUuid };
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      this.logger.warn(
+        `Site ${params.siteId}: hosting (${mode}) error: ${error}`,
+      );
+      return { coolifyAppUuid: null, error };
+    }
+  }
+
+  /**
+   * Как магазин получает маршрут хостинга. Возвращает `coolifyAppUuid` или
+   * бросает с причиной.
+   *   centralProxy — Phase 3: Traefik dynamic-роутер на общий прокси вместо
+   *                  per-site контейнера; sentinel закрывает сайт от повтора;
+   *   perSite      — static site app в проекте тенанта в Coolify.
+   */
+  private readonly hostingModes: Record<
+    "centralProxy" | "perSite",
+    (target: HostingTarget & { slug: string }) => Promise<string>
+  > = {
+    centralProxy: async ({ siteId, slug }) => {
+      await this.deployments.ensureCentralRouter(slug, {
+        newTheme: await this.isNewThemeShop(siteId),
+      });
+      return CENTRAL_PROXY_APP_SENTINEL;
+    },
+    perSite: async ({ slug, projectUuid }) => {
+      if (!projectUuid) throw new Error("no coolify project yet");
+      const created = await this.callCoolify<{
+        success: boolean;
+        appUuid?: string;
+        message?: string;
+      }>("coolify.create_static_site_app", {
+        projectUuid,
+        name: `site-${slug}`,
+        subdomain: buildSiteHost(slug),
+        sitePath: `sites/${slug}`,
+      });
+      if (!created.success || !created.appUuid)
+        throw new Error(created.message || "coolify_app_create_failed");
+      return created.appUuid;
+    },
+  };
 
   /**
    * Backward-compat facade: synchronously creates AND provisions a site.
@@ -882,6 +1139,10 @@ export class SitesDomainService {
    * The signup flow must NOT use this — it calls `reserve()` +
    * `triggerAsyncProvisioning()` to keep signup fast (~300ms instead of
    * 3500ms).
+   *
+   * @deprecated Замена — команда `CreateStore` (`sites.cmd.create_store`).
+   * RPC `sites.create_site` шлюз переводит на команду в куске 3.5, код
+   * удаляется в уборке 3.9 (план этапа 3).
    */
   async create(params: {
     tenantId: string;
@@ -1022,6 +1283,7 @@ export class SitesDomainService {
     // ключи (requireCustomerAuth, contactMethod, customerNameMode): мёржим
     // входящий объект в текущие настройки сайта. settings === null (или
     // undefined) очищает блок целиком.
+    let signatureChanged = false;
     if ("settings" in (params.patch ?? {})) {
       const incoming = params.patch.settings;
       if (incoming === null || incoming === undefined) {
@@ -1032,6 +1294,10 @@ export class SitesDomainService {
           ...incoming,
         };
       }
+      // Подпись под подвалом — вход сборки новой темы (site.signature): смена пересобирает витрину.
+      signatureChanged =
+        themeBrandNameOf(existingSite?.settings) !==
+        themeBrandNameOf(updates.settings);
     }
 
     updates.updatedAt = new Date();
@@ -1067,16 +1333,23 @@ export class SitesDomainService {
         const currentRevId = current?.currentRevisionId;
         let hasThemeSettings = false;
         // Данные текущей ревизии нужны дважды: для hasThemeSettings и для
-        // переноса страниц мерчанта в пересеянную ревизию.
+        // переноса страниц мерчанта в пересеянную ревизию. Сырое содержимое
+        // (без миграций/досева) — легаси-путь пересева сравнивает и переносит
+        // документ ровно как он хранится, тем же приёмом, что откат
+        // (DocumentAdapter.rollback, asStored: true).
         let prevRevisionData: unknown = null;
         if (currentRevId) {
-          const [rev] = await this.db
-            .select({ data: schema.siteRevision.data })
-            .from(schema.siteRevision)
-            .where(eq(schema.siteRevision.id, currentRevId))
-            .limit(1);
-          const d = (rev?.data ?? {}) as Record<string, unknown>;
-          prevRevisionData = rev?.data ?? null;
+          // `loadOrNull`, не голый
+          // `.catch(() => null)` — тот гасил бы и сбой базы, а не только
+          // «ревизии нет», и пересев тихо потерял бы страницы мерчанта
+          // (hasThemeSettings/prevRevisionData читались бы как «пусто»).
+          const loaded = await this.storeContent.loadOrNull(params.siteId, {
+            revisionId: currentRevId,
+            site: { themeId: null, publicUrl: null, currentRevisionId: currentRevId },
+            asStored: true,
+          });
+          const d = (loaded?.document ?? {}) as Record<string, unknown>;
+          prevRevisionData = loaded?.document ?? null;
           const ts = (d as any).themeSettings;
           hasThemeSettings = Boolean(
             ts &&
@@ -1167,7 +1440,7 @@ export class SitesDomainService {
       !themeAlreadyRepublished &&
       brandingChanged
     ) {
-      this.scheduleBrandingRepublish(params.tenantId, params.siteId);
+      void this.republishBranding(params.tenantId, params.siteId);
     }
 
     if (row)
@@ -1176,7 +1449,42 @@ export class SitesDomainService {
         siteId: params.siteId,
         patch: params.patch ?? {},
       });
+    if (row && typeof params.patch?.name === "string")
+      void this.storefrontHandoff?.notify(
+        params.siteId,
+        "shop-name-change",
+        "SitesDomainService.update",
+      );
+    if (row && signatureChanged)
+      void this.storefrontHandoff?.notify(
+        params.siteId,
+        "branding-change",
+        "SitesDomainService.update",
+      );
     return Boolean(row);
+  }
+
+  /** Магазин новой темы? Сборщика витрин нет или сбой базы — «нет»: старый путь. */
+  private async isNewThemeShop(siteId: string): Promise<boolean> {
+    return (await this.storefrontHandoff?.isNewTheme(siteId)) === true;
+  }
+
+  /**
+   * Брендинг опубликованного сайта сменился. Магазин новой темы — сразу событие
+   * сборщику витрин (блок 6): правки склеивает он, таймер не нужен. Нынешние
+   * темы — debounced republish, как раньше.
+   */
+  private async republishBranding(
+    tenantId: string,
+    siteId: string,
+  ): Promise<void> {
+    if (await this.storefrontHandoff?.isNewTheme(siteId))
+      return this.storefrontHandoff?.notify(
+        siteId,
+        "branding-change",
+        "SitesDomainService.update",
+      );
+    this.scheduleBrandingRepublish(tenantId, siteId);
   }
 
   /**
@@ -1380,6 +1688,8 @@ export class SitesDomainService {
     tenantId: string;
     siteId: string;
     mode?: "draft" | "production";
+    /** Кто нажал «Опубликовать»: идёт в событие сборщику (`publishedBy`) и в журнал; системные вызовы — без него. */
+    actorUserId?: string;
   }) {
     const site = await this.get(params.tenantId, params.siteId);
     if (!site) throw new Error("site_not_found");
@@ -1387,15 +1697,24 @@ export class SitesDomainService {
     let coolifyAppUuid = site.coolifyAppUuid;
     let finalUrl = site.publicUrl;
 
-    // 1. Определить публичный URL (если не установлен — генерируем subdomain)
+    // 1. Определить публичный URL (если не установлен — генерируем subdomain).
+    // Фикс 25.10: поддомен выдаёт domain-сервис по (tenantId, siteId) — каждому
+    // магазину организации свой. Локальная генерация от tenantId давала второму
+    // магазину адрес первого.
     if (!finalUrl) {
-      const slug = params.tenantId.replace(/-/g, "").slice(0, 12);
-      finalUrl = buildSitePublicUrl(slug);
+      const domainResult = await this.domainClient.generateSubdomain(
+        params.tenantId,
+        params.siteId,
+      );
+      const subdomain = domainResult.name;
+      const slug = this.storage.extractSubdomainSlug(subdomain);
+      finalUrl = this.storage.getSitePublicUrlBySubdomain(subdomain);
 
       await this.db
         .update(schema.site)
         .set({
           publicUrl: finalUrl,
+          ...(!site.domainId ? { domainId: domainResult.id } : {}),
           ...(!site.storageSlug ? { storageSlug: slug } : {}),
           updatedAt: new Date(),
         })
@@ -1407,12 +1726,15 @@ export class SitesDomainService {
         );
 
       this.logger.log(
-        `Generated local subdomain on publish: ${buildSiteHost(slug)}, publicUrl: ${finalUrl}`,
+        `Generated subdomain on publish: ${subdomain}, publicUrl: ${finalUrl}`,
       );
     }
 
     const effectiveStorageSlug =
       site.storageSlug ?? this.storage.extractSubdomainSlug(finalUrl!);
+    // Магазин новой темы собирает сборщик витрин (блок 6), а его временный
+    // домен ведёт в раздачу новых тем (владелец 11.10).
+    const newTheme = await this.isNewThemeShop(params.siteId);
 
     // 2. Fire Coolify app creation in background (parallel with build)
     let coolifyPromise: Promise<void> | null = null;
@@ -1422,7 +1744,9 @@ export class SitesDomainService {
       // провижн-шедулер не считал его «осиротевшим» и не плодил контейнер.
       coolifyPromise = (async () => {
         try {
-          await this.deployments.ensureCentralRouter(effectiveStorageSlug);
+          await this.deployments.ensureCentralRouter(effectiveStorageSlug, {
+            newTheme,
+          });
           coolifyAppUuid = CENTRAL_PROXY_APP_SENTINEL;
           await this.db
             .update(schema.site)
@@ -1498,6 +1822,19 @@ export class SitesDomainService {
           );
         }
       })();
+    } else if (newTheme && finalUrl && this.deployments.centralProxyEnabled) {
+      // Маршрут нынешних тем переписывает перевыкладка (DeploymentsService.deploy),
+      // а у магазина новой темы её нет — маршрут его временного домена пишет
+      // каждая публикация: так он переходит в раздачу новых тем и после смены темы.
+      coolifyPromise = this.deployments
+        .ensureCentralRouter(effectiveStorageSlug, { newTheme })
+        .then(
+          () => undefined,
+          (e: unknown) =>
+            this.logger.warn(
+              `New theme router ensure failed: ${e instanceof Error ? e.message : e}`,
+            ),
+        );
     }
 
     // 3. Build: queued (async) or synchronous depending on feature flags
@@ -1523,13 +1860,16 @@ export class SitesDomainService {
         await coolifyPromise;
       }
 
-      await this.buildQueue.queueBuild({
-        tenantId: params.tenantId,
-        siteId: params.siteId,
-        mode: params.mode,
-        priority,
-        trigger: "publish",
-      });
+      // Магазин новой темы собирает сборщик витрин (блок 6): событие уходит
+      // после записи статуса и адреса ниже, ответ — номер его сборки.
+      if (!newTheme)
+        await this.buildQueue.queueBuild({
+          tenantId: params.tenantId,
+          siteId: params.siteId,
+          mode: params.mode,
+          priority,
+          trigger: "publish",
+        });
 
       await this.db
         .update(schema.site)
@@ -1544,6 +1884,10 @@ export class SitesDomainService {
             eq(schema.site.tenantId, params.tenantId),
           ),
         );
+
+      const queuedBuildId = newTheme
+        ? await this.storefrontBuildId(params.siteId, params.actorUserId)
+        : "queued";
 
       this.events.emit("sites.site.published", {
         tenantId: params.tenantId,
@@ -1563,7 +1907,7 @@ export class SitesDomainService {
         organizationId: params.tenantId,
         siteId: params.siteId,
         actorType: "user",
-        actorUserId: null,
+        actorUserId: params.actorUserId ?? null,
         objectType: "site",
         objectId: params.siteId,
         objectRef: finalUrl ?? null,
@@ -1571,7 +1915,7 @@ export class SitesDomainService {
           meta: {
             url: finalUrl ?? null,
             queued: true,
-            buildId: "queued",
+            buildId: queuedBuildId,
           },
         },
       });
@@ -1581,19 +1925,24 @@ export class SitesDomainService {
       );
       return {
         url: finalUrl,
-        buildId: "queued",
+        buildId: queuedBuildId,
         artifactUrl: "",
         queued: true,
       };
     }
 
     // === SYNCHRONOUS BUILD PATH (legacy) ===
+    // Магазин новой темы собирает сборщик витрин (блок 6): старой сборки и
+    // перевыкладки nginx нет, событие уходит после записи статуса ниже.
     // Build runs in parallel with Coolify app creation
-    const { buildId, artifactUrl, revisionId } = await this.generator.build({
-      tenantId: params.tenantId,
-      siteId: params.siteId,
-      mode: params.mode,
-    });
+    const built = newTheme
+      ? { buildId: "", artifactUrl: "" }
+      : await this.generator.build({
+          tenantId: params.tenantId,
+          siteId: params.siteId,
+          mode: params.mode,
+        });
+    const { artifactUrl } = built;
 
     // Wait for Coolify creation to finish (if it was running)
     if (coolifyPromise) {
@@ -1604,12 +1953,12 @@ export class SitesDomainService {
     // freshly built artifact from MinIO. Без этого build пишет файлы в bucket,
     // но nginx serves старый snapshot до restart (live визуально не обновляется
     // даже после успешной публикации).
-    if (coolifyAppUuid) {
+    if (coolifyAppUuid && !newTheme) {
       try {
         await this.deployments.deploy({
           tenantId: params.tenantId,
           siteId: params.siteId,
-          buildId,
+          buildId: built.buildId,
           artifactUrl,
         });
       } catch (e) {
@@ -1619,12 +1968,14 @@ export class SitesDomainService {
       }
     }
 
-    // Обновить статус сайта + publicUrl
+    // Обновить статус сайта + publicUrl. Указатель текущей ревизии НЕ трогаем
+    // (этап 2): сборка и так собирала текущую, а автосейв, записанный во
+    // время сборки, иначе молча перестал бы быть текущим. Двигает указатель
+    // только порт StoreContent.
     await this.db
       .update(schema.site)
       .set({
         status: "published",
-        currentRevisionId: revisionId,
         ...(finalUrl ? { publicUrl: finalUrl } : {}),
         updatedAt: new Date(),
       })
@@ -1634,6 +1985,10 @@ export class SitesDomainService {
           eq(schema.site.tenantId, params.tenantId),
         ),
       );
+
+    const buildId = newTheme
+      ? await this.storefrontBuildId(params.siteId, params.actorUserId)
+      : built.buildId;
 
     this.events.emit("sites.site.published", {
       tenantId: params.tenantId,
@@ -1653,7 +2008,7 @@ export class SitesDomainService {
       organizationId: params.tenantId,
       siteId: params.siteId,
       actorType: "user",
-      actorUserId: null,
+      actorUserId: params.actorUserId ?? null,
       objectType: "site",
       objectId: params.siteId,
       objectRef: finalUrl ?? null,
@@ -1669,114 +2024,72 @@ export class SitesDomainService {
     return { url: finalUrl, buildId, artifactUrl };
   }
 
-  // Revisions API
-  async listRevisions(tenantId: string, siteId: string, limit = 50) {
+  /**
+   * Публикация магазина новой темы — с очередью и без: событие сборщику витрин
+   * (блок 6) и номер его сборки строкой. Сборщик не ответил за
+   * STOREFRONT_BUILD_REPLY_MS (по умолчанию 3 с) — "queued": событие уже в его
+   * очереди, магазин соберётся, когда сборщик до него дойдёт.
+   */
+  private async storefrontBuildId(
+    siteId: string,
+    publishedBy?: string,
+  ): Promise<string> {
+    const build = await this.storefrontHandoff?.requestBuild(
+      siteId,
+      "SitesDomainService.publish",
+      publishedBy,
+    );
+    return typeof build === "number" ? String(build) : "queued";
+  }
+
+  // Revisions API — тонкие обёртки (R1, `merfy-mcp/docs/plans/2026-09-30-
+  // revisions-clean.md`): сайт по tenantId ищет ЭТОТ сервис (как и раньше,
+  // порт своего SELECT по schema.site не делает — см. store-content.port.ts),
+  // сама работа с таблицей ревизий — в content/ (store-content.service.ts,
+  // document.adapter.ts). Обёртки остаются: RPC-контроллер
+  // (sites.microservice.controller.ts) и тесты собирают его напрямую с ОДНИМ
+  // аргументом (SitesDomainService) — без обёрток пришлось бы менять сигнатуру
+  // конструктора контроллера и переписывать эти тесты (вне объёма ревизий).
+  async listRevisions(
+    tenantId: string,
+    siteId: string,
+    limit = 50,
+    before?: HistoryCursor,
+  ) {
     const site = await this.get(tenantId, siteId);
     if (!site) throw new Error("site_not_found");
-    const rows = await this.db
-      .select({
-        id: schema.siteRevision.id,
-        createdAt: schema.siteRevision.createdAt,
-      })
-      .from(schema.siteRevision)
-      .where(eq(schema.siteRevision.siteId, siteId))
-      .limit(limit);
-    return { items: rows };
+    return this.storeContent.history(siteId, {
+      site: toStoreContentSite(site),
+      limit,
+      before,
+    });
+  }
+
+  /** Разница двух версий (R3) — список операций движка (см. content/operations). */
+  async diffRevisions(tenantId: string, siteId: string, from: string, to: string) {
+    const site = await this.get(tenantId, siteId);
+    if (!site) throw new Error("site_not_found");
+    return this.storeContent.diff(siteId, from, to, {
+      site: toStoreContentSite(site),
+    });
   }
 
   async getRevision(tenantId: string, siteId: string, revisionId: string) {
     const site = await this.get(tenantId, siteId);
     if (!site) throw new Error("site_not_found");
-    // Конверт ревизии (id/meta/createdAt/createdBy) — как и раньше, отдельным
-    // SELECT: порт StoreContent несёт только содержимое (data), не эти поля.
-    // Без `data` в проекции: блоб ревизии за этим же revisionId сейчас читает
-    // storeContent.load() (в DocumentAdapter) — второй раз здесь его не тянем.
-    const [rev] = await this.db
-      .select({
-        id: schema.siteRevision.id,
-        siteId: schema.siteRevision.siteId,
-        meta: schema.siteRevision.meta,
-        createdAt: schema.siteRevision.createdAt,
-        createdBy: schema.siteRevision.createdBy,
-      })
-      .from(schema.siteRevision)
-      .where(
-        and(
-          eq(schema.siteRevision.id, revisionId),
-          eq(schema.siteRevision.siteId, siteId),
-        ),
-      );
-    if (!rev) throw new Error("revision_not_found");
-    // Содержимое ревизии — через порт (DocumentAdapter): migrateRevisionData →
-    // normalizeRevision → seedContentPagesFromTheme (B17) → resolveAssetUrls.
-    const loaded = await this.storeContent.load(siteId, {
-      revisionId,
-      site: this.toStoreContentSite(site),
+    const item = await this.storeContent.get(siteId, revisionId, {
+      site: toStoreContentSite(site),
     });
-    return { item: { ...rev, data: loaded.document } };
+    return { item };
   }
 
   /**
-   * Build initial revision data using PageResolver. Replaces getDefaultContent
-   * legacy seed path. Gated by USE_PAGE_RESOLVER ENV flag.
+   * Канон темы (создание магазина, сага рождения, смена темы) — см.
+   * `content/canon.ts`. Публичный с этапа 3: тот же источник у `reserve()`/
+   * `update()` здесь и у команды `SetTheme` (src/store/).
    */
-  private async buildInitialRevision(themeId: string): Promise<any> {
-    if (!USE_PAGE_RESOLVER) {
-      return this.getDefaultContent(themeId);
-    }
-    // Resolver-путь годится только для тем с ПОЛНЫМ Puck-driven манифестом
-    // (ровно одна страница isHome — сейчас это лишь rose). Темы с ЧАСТИЧНЫМ
-    // manifest.pages (flux/bloom/satin/vanilla засеяны только системными
-    // catalog/collection для превью-секций — без home/about/etc) НЕ должны
-    // строить начальную ревизию через resolver: он взял бы pages[0]
-    // (page-catalog) как «домашнюю» и создал новый сайт без home-контента.
-    // Для них используем legacy seed (getDefaultContent), который несёт home.
-    // normalizeRevision (getRevision/preview) при этом всё равно домёрджит
-    // системные страницы из манифеста в существующую ревизию — превью каталога
-    // продолжает резолвиться lazy-seed'ом из pages/catalog.json.
-    const manifest = getThemeManifest(themeId) as
-      | { pages?: Array<{ isHome?: boolean }> }
-      | null;
-    const manifestPages = Array.isArray(manifest?.pages) ? manifest!.pages : [];
-    const hasHomePage = manifestPages.some((p) => p?.isHome === true);
-    if (!hasHomePage) {
-      return this.getDefaultContent(themeId);
-    }
-    try {
-      const resolver = getPageResolver(themeId);
-      const revision = await resolver.buildInitialRevision();
-      return revision;
-    } catch (e) {
-      this.logger.warn(`buildInitialRevision failed for ${themeId}, falling back to legacy seed: ${e}`);
-      return this.getDefaultContent(themeId);
-    }
-  }
-
-  /**
-   * Загружает дефолтный контент для указанной темы из JSON-файла.
-   * Если файл темы не найден, используется rose.json как fallback.
-   */
-  private getDefaultContent(theme?: string): any {
-    const themeName = theme || "rose";
-    const defaultsDir = path.join(
-      __dirname,
-      "generator",
-      "templates",
-      "defaults",
-    );
-    let filePath = path.join(defaultsDir, `${themeName}.json`);
-    if (!fs.existsSync(filePath)) {
-      filePath = path.join(defaultsDir, "rose.json");
-    }
-    try {
-      const raw = fs.readFileSync(filePath, "utf-8");
-      return JSON.parse(raw);
-    } catch (e) {
-      this.logger.warn(
-        `Failed to load default content for theme "${themeName}": ${e instanceof Error ? e.message : e}`,
-      );
-      return null;
-    }
+  async buildInitialRevision(themeId: string): Promise<any> {
+    return this.storeContent.buildInitialRevision(themeId);
   }
 
   async createRevision(params: {
@@ -1794,49 +2107,97 @@ export class SitesDomainService {
      * эталонный контент темы намеренно и фильтроваться не должны.
      */
     filterSeededPages?: boolean;
+    /**
+     * База записи — ревизия, которую видел пишущий (этап 2, И2). Задана —
+     * запись от базы: устарела → слияние по `mergePolicy`. Не задана — запись
+     * вслепую (создание магазина, пересев при смене темы), где
+     * `expectedCurrentRevisionId` — прежний жёсткий CAS (до этапа 2).
+     */
+    base?: string | null;
+    actor?: WriteActor;
+    source?: WriteSource;
+    mergePolicy?: StaleBasePolicy;
+    /** Ключ от повторов записи (К3): повтор отдаёт сохранённый ответ с `replayed: true`. */
+    idempotencyKey?: string;
+    /**
+     * Запись из конструктора/MCP: база — ревизия, которую видел клиент.
+     * Слияние или жёсткий CAS выбирает сам сервис по теме магазина (nova —
+     * всегда слияние; прочие — по флагу шлюза), см.
+     * `content/constructor-stale-base.ts`. Заменяет `base`/`expectedCurrentRevisionId`.
+     */
+    constructorBase?: {
+      seen: string | null | undefined;
+      mergeOnStale: boolean;
+    };
   }) {
     const site = await this.get(params.tenantId, params.siteId);
     if (!site) throw new Error("site_not_found");
-    const saved = await this.storeContent.save(params.siteId, {
-      document: params.data,
-      tenantId: params.tenantId,
-      meta: params.meta,
-      actorUserId: params.actorUserId,
-      setCurrent: params.setCurrent,
-      expectedVersion: params.expectedCurrentRevisionId,
-      filterSeeded: params.filterSeededPages,
-      site: this.toStoreContentSite(site),
+    const { constructorBase, ...rest } = params;
+    return this.storeContent.createRevision(params.siteId, {
+      ...rest,
+      ...(constructorBase
+        ? constructorStaleBase(
+            site.themeId,
+            constructorBase.mergeOnStale,
+            constructorBase.seen,
+            params.actor,
+          )
+        : {}),
+      site: toStoreContentSite(site),
     });
-    return { revisionId: saved.version };
   }
 
+  /**
+   * Откат (этап 2, И6): новая ревизия — ТОЧНАЯ копия выбранной версии, со
+   * сверкой «текущая = та, что видел клиент» — см. `content/document.
+   * adapter.ts` (`rollback`). Сменилась (автосейв успел раньше) — `revision_
+   * conflict` (409), в базе ничего нового. Выбранная версия и так текущая —
+   * ничего не пишется.
+   */
   async setCurrentRevision(params: {
     tenantId: string;
     siteId: string;
     revisionId: string;
+    actorUserId?: string;
+    /**
+     * База отката — текущая ревизия, которую видел клиент (шлюз начнёт
+     * передавать в 2.5). Не передана — текущая на момент чтения. `null` —
+     * «ревизии нет»: явное значение, не подменяется текущей.
+     */
+    base?: string | null;
+    /** Кто откатывает (К1): агент ставит свои метки вместо `merchant/rollback`. */
+    writer?: Writer;
   }) {
     const site = await this.get(params.tenantId, params.siteId);
     if (!site) throw new Error("site_not_found");
-    const [rev] = await this.db
-      .select({ id: schema.siteRevision.id })
-      .from(schema.siteRevision)
-      .where(
-        and(
-          eq(schema.siteRevision.id, params.revisionId),
-          eq(schema.siteRevision.siteId, params.siteId),
-        ),
-      );
-    if (!rev) throw new Error("revision_not_found");
-    await this.db
-      .update(schema.site)
-      .set({ currentRevisionId: params.revisionId, updatedAt: new Date() })
-      .where(
-        and(
-          eq(schema.site.id, params.siteId),
-          eq(schema.site.tenantId, params.tenantId),
-        ),
-      );
-    return { success: true } as const;
+    return this.storeContent.rollback(params.siteId, {
+      ...params,
+      site: toStoreContentSite(site),
+    });
+  }
+
+  /**
+   * Отменить записи агента с ревизии `since`, не трогая правки мерчанта
+   * (этап 6 Визи, Ч2) — см. `content/undo-agent.ts`. Одна новая ревизия
+   * (`actor: agent`, тот же `source`, `restoredFrom: since`) или «ничего не
+   * изменилось» (`revisionId: null`).
+   */
+  async undoAgentRevisions(params: {
+    tenantId: string;
+    siteId: string;
+    since: string;
+    source: WriteSource;
+    scope?: UndoScope;
+    actorUserId?: string;
+    idempotencyKey?: string;
+  }) {
+    const site = await this.get(params.tenantId, params.siteId);
+    if (!site) throw new Error("site_not_found");
+    const { siteId, ...rest } = params;
+    return this.storeContent.undoAgent(siteId, {
+      ...rest,
+      site: toStoreContentSite(site),
+    });
   }
 
   async freezeTenant(tenantId: string) {
@@ -2402,11 +2763,15 @@ export class SitesDomainService {
         sql`${schema.tenantProject.coolifyProjectUuid} LIKE 'mock-project-%'`,
       );
 
-    // Сбрасываем mock coolifyProjectUuid в сайтах
+    // Сбрасываем mock coolifyProjectUuid в сайтах. Только у старых магазинов
+    // (lifecycle IS NULL): строки саги рождения ведёт доводчик (этап 3, И7), и
+    // готовый магазин с обнулённым проектом он бы уже не подобрал.
     await this.db
       .update(schema.site)
       .set({ coolifyProjectUuid: null, updatedAt: new Date() })
-      .where(sql`${schema.site.coolifyProjectUuid} LIKE 'mock-project-%'`);
+      .where(
+        sql`${schema.site.coolifyProjectUuid} LIKE 'mock-project-%' AND ${schema.site.lifecycle} IS NULL`,
+      );
 
     this.logger.log("Cleared all mock cache data");
   }
@@ -2431,6 +2796,9 @@ export class SitesDomainService {
     // domainId — authoritative marker: publicUrl/storageSlug derive from the
     // domain record, so `domainId IS NULL` covers all not-yet-provisioned cases
     // (including sites reserved by the async signup flow).
+    // Только старые магазины (`lifecycle IS NULL`): магазины, рождённые командой
+    // CreateStore, ведёт доводчик саги (src/store/lifecycle/) — reaper и
+    // доводчик не делят строки (этап 3, И7).
     const orphanedSites = await this.db
       .select({
         id: schema.site.id,
@@ -2443,7 +2811,7 @@ export class SitesDomainService {
       })
       .from(schema.site)
       .where(
-        sql`${schema.site.deletedAt} IS NULL AND ${schema.site.coolifyAppUuid} IS DISTINCT FROM ${CENTRAL_PROXY_APP_SENTINEL} AND (${schema.site.domainId} IS NULL OR ${schema.site.coolifyProjectUuid} IS NULL OR ${schema.site.coolifyAppUuid} IS NULL)`,
+        sql`${schema.site.deletedAt} IS NULL AND ${schema.site.lifecycle} IS NULL AND ${schema.site.coolifyAppUuid} IS DISTINCT FROM ${CENTRAL_PROXY_APP_SENTINEL} AND (${schema.site.domainId} IS NULL OR ${schema.site.coolifyProjectUuid} IS NULL OR ${schema.site.coolifyAppUuid} IS NULL)`,
       );
 
     this.logger.log(
@@ -2460,6 +2828,7 @@ export class SitesDomainService {
         if (!site.publicUrl) {
           const domainResult = await this.domainClient.generateSubdomain(
             site.tenantId,
+            site.id,
           );
           const subdomain = domainResult.name;
           const publicUrl = this.storage.getSitePublicUrlBySubdomain(subdomain);
@@ -2499,55 +2868,17 @@ export class SitesDomainService {
         const finalPublicUrl = site.publicUrl || updates.publicUrl;
         const slug = site.storageSlug || updates.storageSlug
           || (finalPublicUrl ? this.storage.extractSubdomainSlug(finalPublicUrl) : null);
-        if (!currentCoolifyAppUuid && slug && this.deployments.centralProxyEnabled) {
-          // Phase 3: central proxy — Traefik dynamic-роутер вместо per-site
-          // контейнера. Sentinel закрывает сайт от повторного провижна.
-          try {
-            await this.deployments.ensureCentralRouter(slug);
-            updates.coolifyAppUuid = CENTRAL_PROXY_APP_SENTINEL;
-            this.logger.log(
-              `Site ${site.id}: central proxy router ensured for ${buildSiteHost(slug)} (no per-site app)`,
-            );
-          } catch (e) {
-            this.logger.warn(
-              `Site ${site.id}: central proxy router ensure error: ${e instanceof Error ? e.message : e}`,
-            );
-          }
-        } else if (!currentCoolifyAppUuid && slug && projectUuid) {
-          try {
-            const sitePath = `sites/${slug}`;
-
-            this.logger.log(
-              `Site ${site.id}: creating Coolify app for ${buildSiteHost(slug)}`,
-            );
-
-            const coolifyResult = await this.callCoolify<{
-              success: boolean;
-              appUuid?: string;
-              url?: string;
-              message?: string;
-            }>("coolify.create_static_site_app", {
-              projectUuid,
-              name: `site-${slug}`,
-              subdomain: buildSiteHost(slug),
-              sitePath,
-            });
-
-            if (coolifyResult.success && coolifyResult.appUuid) {
-              updates.coolifyAppUuid = coolifyResult.appUuid;
-              this.logger.log(
-                `Site ${site.id}: created Coolify app ${coolifyResult.appUuid}`,
-              );
-            } else {
-              this.logger.warn(
-                `Site ${site.id}: Coolify app creation failed: ${coolifyResult.message}`,
-              );
-            }
-          } catch (e) {
-            this.logger.warn(
-              `Site ${site.id}: Coolify app creation error: ${e instanceof Error ? e.message : e}`,
-            );
-          }
+        if (!currentCoolifyAppUuid) {
+          // Общий с шагом `route` саги рождения код (этап 3): роутер
+          // центрального прокси или per-site app. Провал — без app, reaper
+          // повторит на следующем тике, как и раньше.
+          const hosting = await this.resolveSiteHosting({
+            siteId: site.id,
+            slug,
+            projectUuid,
+          });
+          if (hosting.coolifyAppUuid)
+            updates.coolifyAppUuid = hosting.coolifyAppUuid;
         }
 
         // 4. Обновляем сайт
@@ -2933,11 +3264,23 @@ export class SitesDomainService {
 
   /** Сбросить контентные страницы текущей ревизии на сиды темы (Фаза 2 слайсинга). */
   async resetContentPages(siteId: string): Promise<{ reset: string[] }> {
+    // Этап 2 (И1): новая ревизия через порт с базой = текущая, а не UPDATE
+    // строки на месте; спор с чужой правкой — пересчитать от свежей ревизии.
+    return rewriteCurrent(() => this.resetContentPagesOnce(siteId));
+  }
+
+  private async resetContentPagesOnce(
+    siteId: string,
+  ): Promise<{ reset: string[] }> {
     const [site] = await this.db
       .select({
         id: schema.site.id,
+        tenantId: schema.site.tenantId,
         themeId: schema.site.themeId,
         currentRevisionId: schema.site.currentRevisionId,
+        publicUrl: schema.site.publicUrl,
+        name: schema.site.name,
+        contentModel: schema.site.contentModel,
       })
       .from(schema.site)
       .where(eq(schema.site.id, siteId));
@@ -2945,15 +3288,18 @@ export class SitesDomainService {
     if (!site.currentRevisionId)
       throw new Error(`Site ${siteId} has no current revision`);
 
-    const [revision] = await this.db
-      .select({ id: schema.siteRevision.id, data: schema.siteRevision.data })
-      .from(schema.siteRevision)
-      .where(eq(schema.siteRevision.id, site.currentRevisionId));
-    if (!revision)
-      throw new Error(`Revision ${site.currentRevisionId} not found`);
+    // База сброса — текущая ревизия как она хранится (без шагов чтения).
+    const revision = await this.storeContent
+      .load(siteId, { site: toStoreContentSite(site), asStored: true })
+      .catch((e: unknown) => {
+        if (e instanceof Error && e.message === "revision_not_found") {
+          throw new Error(`Revision ${site.currentRevisionId} not found`);
+        }
+        throw e;
+      });
 
     const theme = (site.themeId ?? "rose").replace(/-\d+(?:\.\d+)*$/, "");
-    const data = (revision.data ?? {}) as Record<string, any>;
+    const data = revision.document as Record<string, any>;
     const pagesData = { ...(data.pagesData ?? {}) };
     const fs = await import("node:fs/promises");
     const path = await import("node:path");
@@ -2988,10 +3334,17 @@ export class SitesDomainService {
         /* нет сида у темы — страницу не трогаем */
       }
     }
-    await this.db
-      .update(schema.siteRevision)
-      .set({ data: { ...data, pagesData } })
-      .where(eq(schema.siteRevision.id, revision.id));
+    await this.storeContent.save(siteId, {
+      mode: "on-base",
+      document: { ...data, pagesData },
+      base: revision.version,
+      tenantId: site.tenantId,
+      actor: "system",
+      source: "ops",
+      mergePolicy: "reject-conflicts",
+      meta: { operation: "reset-content-pages" },
+      site: toStoreContentSite(site),
+    });
     return { reset };
   }
 
@@ -3080,24 +3433,17 @@ export class SitesDomainService {
 
   /**
    * Get build status/progress for a specific build.
+   *
+   * Номер — число: сборка нового сборщика витрин (storefront_build /
+   * storefront_shop), uuid — старая сборка (site_build). `status`: queued |
+   * running | failed | uploaded, для новых сборок ещё `paused` (сборка готова,
+   * выкладка магазина на паузе); что значит итог — в `message`.
    */
   async getBuildStatus(
     tenantId: string,
     siteId: string,
     buildId: string,
-  ): Promise<{
-    buildId: string;
-    siteId: string;
-    status: string;
-    stage: string | null;
-    percent: number;
-    message: string | null;
-    error: string | null;
-    retryCount: number;
-    startedAt: Date | null;
-    completedAt: Date | null;
-    createdAt: Date;
-  } | null> {
+  ): Promise<StorefrontBuildStatus | null> {
     // Verify site belongs to tenant
     const [siteRow] = await this.db
       .select({ id: schema.site.id })
@@ -3107,6 +3453,11 @@ export class SitesDomainService {
       );
 
     if (!siteRow) return null;
+
+    const storefrontBuild = parseStorefrontBuildNumber(buildId);
+    if (storefrontBuild !== null) {
+      return this.getStorefrontBuildStatus(siteId, storefrontBuild);
+    }
 
     const [build] = await this.db
       .select({
@@ -3145,6 +3496,38 @@ export class SitesDomainService {
       completedAt: build.completedAt,
       createdAt: build.createdAt,
     };
+  }
+
+  /**
+   * Статус сборки нового сборщика витрин: кончилась — строка storefront_build,
+   * ещё нет — строка магазина storefront_shop (в очереди / идёт).
+   */
+  private async getStorefrontBuildStatus(
+    siteId: string,
+    build: number,
+  ): Promise<StorefrontBuildStatus | null> {
+    const [finished] = await this.db
+      .select()
+      .from(schema.storefrontBuild)
+      .where(
+        and(
+          eq(schema.storefrontBuild.siteId, siteId),
+          eq(schema.storefrontBuild.build, build),
+        ),
+      );
+    if (finished) {
+      const status = finishedBuildStatus(finished);
+      if (status === null || finished.outcome !== "paused") return status;
+      // «paused» записан при конце сборки, а паузу потом снимают: спрашиваем указатель.
+      const pointer = (await this.storefrontBuilder?.pointerOf(siteId)) ?? null;
+      return settlePausedStatus(status, pointer);
+    }
+
+    const [shop] = await this.db
+      .select()
+      .from(schema.storefrontShop)
+      .where(eq(schema.storefrontShop.siteId, siteId));
+    return shop ? pendingBuildStatus(shop, build) : null;
   }
 
   // ==================== Domain Switching ====================
@@ -3311,6 +3694,12 @@ export class SitesDomainService {
     this.logger.log(
       `[switchDomain] DONE site ${siteId}: ${siteRow.publicUrl} -> ${newPublicUrl}`,
     );
+    // restoreFallbackDomain тоже заканчивается здесь — одно событие на оба пути.
+    void this.storefrontHandoff?.notify(
+      siteId,
+      "domain-change",
+      "SitesDomainService.switchDomain",
+    );
   }
 
   /**
@@ -3325,7 +3714,7 @@ export class SitesDomainService {
    *   2. If no generated history exists (edge case — sites attached an
    *      external domain before fallback was tracked), ask the domain
    *      microservice to generate a fresh subdomain via the existing
-   *      `generateSubdomain(tenantId)` RPC.
+   *      `generateSubdomain(tenantId, siteId)` RPC.
    *
    * Reuses `switchDomain(...)` so Coolify reconciliation, publicUrl
    * update and history insert all match the live attach path.
@@ -3385,7 +3774,10 @@ export class SitesDomainService {
     this.logger.log(
       `[restoreFallbackDomain] no inactive generated history for site ${siteId}, requesting new subdomain for tenant ${siteRow.tenantId}`,
     );
-    const sub = await this.domainClient.generateSubdomain(siteRow.tenantId);
+    const sub = await this.domainClient.generateSubdomain(
+      siteRow.tenantId,
+      siteId,
+    );
     if (!sub?.id || !sub?.name) {
       throw new Error(
         `domain_service did not return a subdomain for tenant ${siteRow.tenantId}`,

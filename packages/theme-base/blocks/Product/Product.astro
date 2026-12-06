@@ -30,6 +30,9 @@ import { pickDefaultCombination } from '../../runtime/variant-default';
 import { resolveVariantDisplay } from '../../runtime/variant-display';
 import ProductCounter from './ProductCounter.astro';
 import ProductActions from './ProductActions.astro';
+import { REQUESTS_FORM_RUNTIME_SOURCE } from '../../runtime/requests-form';
+import { EXTENSION_PURCHASE_RUNTIME_SOURCE } from '../../runtime/extension-purchase.runtime';
+import { EXTENSION_PURCHASE_STYLES } from '../../runtime/extension-purchase.styles';
 import ProductDescription from './ProductDescription.astro';
 import ProductShare from './ProductShare.astro';
 
@@ -38,12 +41,41 @@ interface Props extends ProductProps {
   siteId?: string;
   /** Theme-side visual variants (theme.json blockDefaults.Product.visualConfig). */
   visualConfig?: Partial<ProductVisualConfig>;
+  /**
+   * Спека 118 §5: тумблер features.requests темы (хардкодится сидом страницы
+   * товара при включении фичи — тот же механизм, каким theme.json features
+   * гейтит компоненты). true → рядом с кнопками появляется контейнер
+   * [data-request-form]: рантайм запросит дескриптор формы товара
+   * (POST /store/extensions/requests/fn/productForm) и, если форма назначена, заменит
+   * действия товара (скроет [data-product-actions]) живой формой заявки.
+   * false/undefined → контейнера и острова в разметке нет вовсе.
+   */
+  requestsEnabled?: boolean;
+  /**
+   * Спека 120, задача 5.1: тумблер features.extensionPurchase темы (пока только
+   * flux). true → на месте кнопок покупки может появиться форма расширения:
+   * рантайм (runtime/extension-purchase) спросит карту витрины, и если у
+   * расширения есть точка `product` и товар продаётся через неё — спрячет
+   * [data-product-actions] и нарисует форму в [data-extension-purchase].
+   * Включён вместе с requestsEnabled — старая форма не монтируется.
+   */
+  extensionPurchaseEnabled?: boolean;
+  /**
+   * Спека 120, этап 5 на vanilla: 'theme' → форма расширения рисуется в
+   * токенах темы (атрибут data-look="theme" на контейнере .xp, режим
+   * «как тема» в runtime/extension-purchase.styles.ts). Тема без пропа
+   * остаётся на палитре прототипа PM.
+   */
+  extensionLook?: 'theme';
 }
 
 const {
   id,
   siteId,
   productId,
+  requestsEnabled,
+  extensionPurchaseEnabled,
+  extensionLook,
   text,
   title: titleProp,
   price: priceProp,
@@ -62,6 +94,10 @@ const {
   size: sizeProp,
   layout: layoutProp,
 } = Astro.props as Props;
+
+// Две формы вместо «В корзину» не уживаются: новая (extensionPurchaseEnabled)
+// вытесняет старую (requestsEnabled), остальные темы идут прежним путём.
+const legacyFormEnabled = requestsEnabled === true && extensionPurchaseEnabled !== true;
 
 // Layout switch (Figma 648:55733).
 //   split        — карусель сбоку: thumbs col рядом с main image
@@ -359,6 +395,13 @@ const cartImage = view.gallery.hero?.src ?? '';
                 hasDiscount={view.hasDiscount}
                 variant={visual.gallery.variant === 'inline-small' ? 'spaced' : 'compact'}
               />
+              {/* Слот примечания к цене: рантайм формы расширения кладёт сюда
+                  `priceNote`, пока пусто — скрыт (спека 120, задача 5.1).
+                  Цвет подписи — всегда цвет текста схемы секции (data-look="theme"),
+                  а не по флагу темы: у flux флага extensionThemeLook нет, и подпись
+                  стояла серым #8A8A8A (Б15). Форма ниже по-прежнему включается
+                  только extensionLook. */}
+              {extensionPurchaseEnabled && <span data-extension-purchase-note data-look="theme" hidden></span>}
             </div>
           ))}
         </div>
@@ -385,6 +428,7 @@ const cartImage = view.gallery.hero?.src ?? '';
             data-puck-subsection-parent={id}
             data-puck-subsection-index="104"
             data-puck-subsection-field="quantity"
+            data-product-quantity={extensionPurchaseEnabled ? 'true' : undefined}
           >
             <ProductCounter variant={visual.counter.variant} initialValue={1} />
           </div>
@@ -395,6 +439,7 @@ const cartImage = view.gallery.hero?.src ?? '';
             data-puck-subsection-parent={id}
             data-puck-subsection-index="105"
             data-puck-subsection-field="buttons"
+            data-product-actions={legacyFormEnabled || extensionPurchaseEnabled ? 'true' : undefined}
           >
             <ProductActions
               addToCartLabel={addBtnText}
@@ -411,6 +456,26 @@ const cartImage = view.gallery.hero?.src ?? '';
               variantOptions={defaultVariantOptions}
             />
           </div>
+        )}
+
+        {/* Спека 118 §5 (T013b): секция «Форма заявки» вместо «В корзину».
+            Контейнер и остров РЕНДЕРЯТСЯ ТОЛЬКО при requestsEnabled (флаг
+            темы features.requests) — выключен → в разметке нет вовсе.
+            Остров тих: дескриптор null/сеть → корзина работает как была;
+            форма назначена → [data-product-actions] выше скрывается. */}
+        {legacyFormEnabled && (
+          <div
+            class="rq-sf"
+            data-request-form
+            data-request-form-product-id={cartProductId || ''}
+          ></div>
+        )}
+
+        {/* Спека 120, задача 5.1: форма расширения вместо «В корзину». Контейнер
+            скрыт, пока рантайм не получил форму: нет точки в карте, `null` или
+            сбой — остаётся кнопка покупки. Рисуется один раз, у кнопок. */}
+        {field === 'buttons' && extensionPurchaseEnabled && (
+          <div class="xp" data-extension-purchase data-look={extensionLook} hidden></div>
         )}
 
         {field === 'description' && visual.showDescription && (view.description || '').trim() && !isFieldHidden('description') && (
@@ -438,6 +503,78 @@ const cartImage = view.gallery.hero?.src ?? '';
     </div>
   </div>
 </section>
+
+{legacyFormEnabled && <script is:inline set:html={REQUESTS_FORM_RUNTIME_SOURCE} />}
+{legacyFormEnabled && (
+<script is:inline define:vars={{ blockId: id, apiBase, siteId: siteId || '', productId: cartProductId || '' }}>
+  // Спека 118 §5, T013b — остров «Формы заявки». Корень — через общий
+  // примитив Spec 102 (не document-level): секций «Товар» на странице может
+  // быть несколько. productId — SSR-значение, с фолбэком на data-product-id
+  // корня (live-PDP гидрирует товар после SSG — один повтор через 1.2 с).
+  (function () {
+    var root = window.__merfyRoot(blockId);
+    if (!root || !window.__merfyRequestsForm) return;
+    function start() {
+      var p = productId || root.getAttribute('data-product-id') || '';
+      if (!p) return false;
+      window.__merfyRequestsForm.mountRequestsForm(root, {
+        productId: String(p),
+        storeId: siteId || '',
+        apiBase: apiBase || ''
+      });
+      return true;
+    }
+    if (!start()) setTimeout(start, 1200);
+  })();
+</script>
+)}
+
+{extensionPurchaseEnabled && <style is:inline set:html={EXTENSION_PURCHASE_STYLES} />}
+{extensionPurchaseEnabled && <script is:inline set:html={EXTENSION_PURCHASE_RUNTIME_SOURCE} />}
+{extensionPurchaseEnabled && (
+<script is:inline define:vars={{ blockId: id, apiBase, siteId: siteId || '', productId: cartProductId || '' }}>
+  // Спека 120, задача 5.1 — форма расширения вместо «В корзину». Корень — через
+  // общий примитив Spec 102 (секций «Товар» на странице может быть несколько).
+  // Магазин: siteId секции, на живом сайте — window.__MERFY_CONFIG__ (как у
+  // остальных точек расширений).
+  // Товар формы — тот, что показывает секция (задача 5.6). Общая страница
+  // товара (product/index.html) отдаётся на любой /product/<id>, которого не
+  // было при сборке, и SSR-товар в ней чужой — первый товар магазина. Если
+  // адрес не указывает на SSR-товар, ждём товар гидрации: она находит его по
+  // адресу и сообщает событием merfy:product.
+  (function () {
+    var root = window.__merfyRoot(blockId);
+    if (!root || !window.__merfyPurchase) return;
+    var cfg = window.__MERFY_CONFIG__ || {};
+    function mount(p) {
+      window.__merfyPurchase.mount(root, {
+        productId: String(p),
+        storeId: siteId || cfg.shopId || cfg.storeId || '',
+        apiBase: apiBase || cfg.apiUrl || ''
+      });
+    }
+    // Тот же разбор адреса, что у гидрации (pdpRefFromUrl): /product/<ref> или ?id=.
+    function pageRef() {
+      try {
+        var m = location.pathname.match(/\/product\/([^/]+)\/?$/);
+        if (m) return decodeURIComponent(m[1]);
+        return new URLSearchParams(location.search).get('id') || '';
+      } catch (e) { return ''; }
+    }
+    function ssrIsPageProduct(ref) {
+      if (!productId) return false;
+      if (!ref) return true;
+      var own = [productId, root.getAttribute('data-product-slug'), root.getAttribute('data-product-handle')];
+      return own.indexOf(ref) !== -1;
+    }
+    if (ssrIsPageProduct(pageRef())) { mount(productId); return; }
+    root.addEventListener('merfy:product', function (event) {
+      var p = event.detail && event.detail.id;
+      if (p) mount(p);
+    });
+  })();
+</script>
+)}
 
 <script is:inline define:vars={{ siteId, apiBase, productId, blockId: id }}>
   // Hydration: live SSG already rendered real data via headless normaliser.
@@ -1169,9 +1306,19 @@ const cartImage = view.gallery.hero?.src ?? '';
     function pickFromList(list) {
       return matchRef(list, resolveRef) || (isPdp ? null : (Array.isArray(list) ? list[0] : null)) || null;
     }
+    // Товар, который показывает секция, — островам расширений (задача 5.6):
+    // корень получает его id, остров формы ждёт событие, если адрес страницы не
+    // указывает на SSR-товар (общая страница товара для id не из сборки).
+    function announceProduct(p) {
+      const pid = p.id ? String(p.id) : '';
+      if (!pid) return;
+      root.setAttribute('data-product-id', pid);
+      root.dispatchEvent(new CustomEvent('merfy:product', { detail: { id: pid } }));
+    }
     function onResolved(p) {
       if (!p) return;
       applyProduct(p);
+      announceProduct(p);
       if (isPdp) {
         const nm = p.title || p.name;
         if (nm) { try { document.title = nm; } catch (e) {} }

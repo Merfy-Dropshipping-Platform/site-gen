@@ -196,7 +196,7 @@ suite("хранилище снимков тем на Postgres", () => {
     });
   });
 
-  it("черновики магазина вне темы перестают быть текущими; без списка — все", async () => {
+  it("секции магазина вне темы — не черновик и не на витрине; без списка — все", async () => {
     await section({ id: "s1", name: "shop:hero", owner: SHOP, draft: true });
     await section({
       id: "s2",
@@ -211,17 +211,26 @@ suite("хранилище снимков тем на Postgres", () => {
       draft: true,
       published: true,
     });
-    expect(await store.retireDraftsExcept(SHOP, ["shop:hero"])).toBe(2);
-    const drafts = await db
-      .select({ name: schema.storefrontSection.name })
+    // Глобальная секция прежней темы: на витрине без черновика — публикация её не сняла бы.
+    await section({
+      id: "s4",
+      name: "shop:old-strip",
+      owner: SHOP,
+      kind: "global",
+      published: true,
+    });
+    expect(await store.retireSectionsExcept(SHOP, ["shop:hero"])).toBe(3);
+    const live = await db
+      .select({
+        name: schema.storefrontSection.name,
+        draft: schema.storefrontSection.draft,
+        published: schema.storefrontSection.published,
+      })
       .from(schema.storefrontSection)
-      .where(eq(schema.storefrontSection.draft, true));
-    expect(
-      drafts
-        .map((d) => d.name)
-        .filter((n) => n.startsWith("shop:"))
-        .sort(),
-    ).toContain("shop:hero");
-    expect(await store.retireDraftsExcept(SHOP, [])).toBe(1);
+      .where(eq(schema.storefrontSection.owner, SHOP));
+    expect(live.filter((row) => row.draft || row.published)).toEqual([
+      { name: "shop:hero", draft: true, published: false },
+    ]);
+    expect(await store.retireSectionsExcept(SHOP, [])).toBe(1);
   });
 });

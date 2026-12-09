@@ -79,7 +79,7 @@ function setup(
     read: jest.fn(async () =>
       opts.snapshot === undefined ? SNAPSHOT : opts.snapshot,
     ),
-    retireDraftsExcept: retire,
+    retireSectionsExcept: retire,
   };
   const sections = {
     save: jest.fn(async (_siteId: string, files: Record<string, string>) =>

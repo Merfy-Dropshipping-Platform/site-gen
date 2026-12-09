@@ -8,7 +8,7 @@
  * - sites.freeze_tenant, sites.unfreeze_tenant
  * - sites.check_availability, sites.health_check
  */
-import { Controller, Logger, Optional } from "@nestjs/common";
+import { Controller, Inject, Logger, Optional } from "@nestjs/common";
 import {
   Ctx,
   EventPattern,
@@ -30,6 +30,28 @@ import {
   requestedThemeId,
   ThemeWriteGate,
 } from "./store/theme-switch/theme-write-gate";
+import { SetThemeCommand } from "./store/theme-switch/set-theme.command";
+
+/** Отказы `SetTheme` словами для кабинета (он показывает `message`). */
+const THEME_COMMAND_MESSAGES: Readonly<Record<string, string>> = {
+  unknown_theme: "Такой темы нет в каталоге. Выберите тему из списка",
+  site_not_found: "Магазин не найден",
+  revision_conflict:
+    "Магазин только что изменили. Обновите страницу и выберите тему снова",
+  theme_apply_in_progress:
+    "Тема уже ставится. Подождите минуту и обновите страницу",
+  theme_canon_unavailable: "Эта тема пока недоступна для вашего магазина",
+};
+
+/** Патч без смены темы: её уже сделала команда. */
+function withoutTheme(patch: unknown): Record<string, unknown> {
+  const rest: Record<string, unknown> = {
+    ...((patch ?? {}) as Record<string, unknown>),
+  };
+  delete rest.themeId;
+  delete rest.theme;
+  return rest;
+}
 
 /** Самая длинная длина ключа от повторов, которую пускает слой шлюза. */
 const IDEMPOTENCY_KEY_MAX = 255;
@@ -91,6 +113,10 @@ export class SitesMicroserviceController {
     // Без `@Optional`: Nest не поднимет сервис без сторожа. `?` в типе — только
     // для старых spec, которые строят контроллер вручную без записи темы.
     private readonly themeGate?: ThemeWriteGate,
+    // Смена темы на тему из магазина и с неё — командой (`themeChangeByCommand`). Необязательна для старых spec.
+    @Optional()
+    @Inject(SetThemeCommand)
+    private readonly setTheme?: Pick<SetThemeCommand, "execute">,
   ) {}
 
   @MessagePattern("sites.create_site")
@@ -208,6 +234,13 @@ export class SitesMicroserviceController {
       const { tenantId, siteId, patch, actorUserId } = data ?? {};
       if (!tenantId || !siteId)
         return { success: false, message: "tenantId and siteId required" };
+      const viaCommand = await this.themeChangeByCommand(
+        tenantId,
+        siteId,
+        patch,
+        actorUserId,
+      );
+      if (viaCommand) return viaCommand;
       const refusal = await this.themeWriteRefusal(tenantId, siteId, patch);
       if (refusal) return refusal;
       const ok = await this.service.update({
@@ -221,6 +254,53 @@ export class SitesMicroserviceController {
       this.logger.error("update_site failed", e);
       return { success: false, message: e?.message ?? "internal_error" };
     }
+  }
+
+  /**
+   * Кнопка «Выбрать тему» кабинета шлёт `update_site` с `themeId`. Тему из магазина (и уход с неё) старый `update()`
+   * поставить не может — такую смену ведёт команда `SetTheme`; остальные поля патча пишутся как раньше. `null` —
+   * смена темы не командная, патч идёт старым путём.
+   */
+  private async themeChangeByCommand(
+    tenantId: string,
+    siteId: string,
+    patch: unknown,
+    actorUserId: unknown,
+  ): Promise<{ success: boolean; code?: string; message?: string } | null> {
+    const themeId = requestedThemeId(patch);
+    if (typeof themeId !== "string" || !themeId) return null;
+    if (!this.themeGate || !this.setTheme) return null;
+    const current = await this.service.get(tenantId, siteId);
+    const needsCommand = await this.themeGate.needsCommand({
+      tenantId,
+      themeId,
+      currentThemeId: current?.themeId ?? null,
+      currentCatalogThemeId: current?.catalogThemeId ?? null,
+    });
+    if (!needsCommand) return null;
+    const result = await this.setTheme.execute({
+      tenantId,
+      siteId,
+      themeId,
+      ...(typeof actorUserId === "string" && actorUserId
+        ? { actorUserId }
+        : {}),
+    });
+    if (!result.ok)
+      return {
+        success: false,
+        code: result.error.code,
+        message: THEME_COMMAND_MESSAGES[result.error.code] ?? result.error.code,
+      };
+    const rest = withoutTheme(patch);
+    if (Object.keys(rest).length === 0) return { success: true };
+    const ok = await this.service.update({
+      tenantId,
+      siteId,
+      patch: rest,
+      actorUserId: typeof actorUserId === "string" ? actorUserId : undefined,
+    });
+    return { success: ok };
   }
 
   /** Отказ, если патч меняет тему в обход каталога и команд; `null` — можно писать. */

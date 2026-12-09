@@ -32,6 +32,12 @@ import { ThemesService } from "../../themes.service";
 import { ThemesMicroserviceController } from "../../themes.microservice.controller";
 import { ConfigService } from "@nestjs/config";
 import { PlaceSkeletonCommand } from "../skeleton/place-skeleton.command";
+import { S3StorageService } from "../../storage/s3.service";
+import { SnapshotThemeCommand } from "../theme-snapshot/snapshot-theme.command";
+import {
+  ApplyThemeSnapshotCommand,
+  type ApplySites,
+} from "../theme-snapshot/apply-theme-snapshot.command";
 
 const EXTERNAL = [
   { provide: PG_CONNECTION, useValue: {} },
@@ -43,6 +49,8 @@ const EXTERNAL = [
   { provide: SitesEventsService, useValue: { emit: jest.fn() } },
   // Адрес сборщика витрин для StorefrontBuilderClient заготовки (в сервисе ConfigModule глобальный).
   { provide: ConfigService, useValue: new ConfigService({}) },
+  // Хранилище для заглушки и превью тем из магазина (в сервисе — провайдер AppModule).
+  { provide: S3StorageService, useValue: {} },
 ];
 
 describe("провода Nest: STORE_PROVIDERS + входы на команде", () => {
@@ -67,6 +75,8 @@ describe("провода Nest: STORE_PROVIDERS + входы на команде"
       CreateStoreCommand,
       SetThemeCommand,
       PlaceSkeletonCommand,
+      SnapshotThemeCommand,
+      ApplyThemeSnapshotCommand,
       StoreCommandsController,
       UserListenerController,
       SiteProvisioningScheduler,
@@ -86,6 +96,7 @@ describe("провода Nest: STORE_PROVIDERS + входы на команде"
 export const sitesSatisfiesThemeSwitch = (
   s: SitesDomainService,
 ): ThemeSwitchSites => s;
+export const sitesSatisfiesApply = (s: SitesDomainService): ApplySites => s;
 export const sitesSatisfiesProvisioning = (
   s: SitesDomainService,
 ): StoreProvisioning => s;

@@ -20,7 +20,9 @@ import { Inject, Injectable } from "@nestjs/common";
 import { isNewThemeId } from "../../content/new-theme-pages";
 import { THEME_CATALOG, type ThemeCatalog } from "../theme-catalog";
 
-export type ThemeWriteRefusalCode = "unknown_theme" | "new_theme_requires_command";
+export type ThemeWriteRefusalCode =
+  | "unknown_theme"
+  | "new_theme_requires_command";
 
 /** Отказ в формате RPC sites: без поля `error`, чтобы кабинет показал `message`. */
 export interface ThemeWriteRefusal {
@@ -62,6 +64,36 @@ const RULES: readonly ThemeWriteRule[] = [
   },
 ];
 
+/**
+ * Смена темы, которую старый `update()` не умеет и которая идёт командой `SetTheme`, — правила данными:
+ *   - тема из магазина (в каталоге с основой): её страницы и секции ставит снимок;
+ *   - магазин сейчас на теме из магазина и меняет её на другую: выбор надо снять, а ревизию — пересеять командой.
+ *     Тот же `themeId`, что у магазина (основа, повторное сохранение), сменой не считается — иначе сохранение
+ *     настроек с `themeId: "nova"` сбросило бы магазин Taimen.
+ */
+const COMMAND_RULES: ReadonlyArray<
+  (
+    request: ThemeCommandRequest,
+    catalog: ThemeCatalog,
+  ) => boolean | Promise<boolean>
+> = [
+  async (request, catalog) =>
+    Boolean(
+      (await catalog.find(request.themeId, request.tenantId))?.baseThemeId,
+    ),
+  (request) =>
+    request.currentCatalogThemeId != null &&
+    request.currentCatalogThemeId !== request.themeId &&
+    request.currentThemeId !== request.themeId,
+];
+
+export interface ThemeCommandRequest {
+  tenantId: string;
+  themeId: string;
+  currentThemeId?: string | null;
+  currentCatalogThemeId?: string | null;
+}
+
 /** Слаг темы из патча `update_site` (новое поле, затем legacy `theme.id`). */
 export function requestedThemeId(patch: unknown): unknown {
   const p = (patch ?? {}) as { themeId?: unknown; theme?: { id?: unknown } };
@@ -71,6 +103,13 @@ export function requestedThemeId(patch: unknown): unknown {
 @Injectable()
 export class ThemeWriteGate {
   constructor(@Inject(THEME_CATALOG) private readonly catalog: ThemeCatalog) {}
+
+  /** Смену темы надо вести командой `SetTheme`, а не старым `update()`. */
+  async needsCommand(request: ThemeCommandRequest): Promise<boolean> {
+    for (const rule of COMMAND_RULES)
+      if (await rule(request, this.catalog)) return true;
+    return false;
+  }
 
   /** `null` — запись можно пропускать; иначе готовый конверт отказа RPC. */
   async refusal(request: ThemeWriteRequest): Promise<ThemeWriteRefusal | null> {

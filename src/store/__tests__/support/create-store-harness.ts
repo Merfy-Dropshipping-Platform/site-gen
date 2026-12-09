@@ -45,6 +45,8 @@ export function makeCreateStoreHarness(
     catalog?: ThemeCatalog;
     /** Команда заготовки (`PlaceSkeleton`); не задана — команда создаётся без неё. */
     skeleton?: { execute: (raw: any) => Promise<any> };
+    /** Команда снимка темы из магазина (`ApplyThemeSnapshot`); не задана — команда создаётся без неё. */
+    snapshot?: { execute: (raw: any) => Promise<any> };
   } = {},
 ) {
   const clock = new FakeClock();
@@ -118,6 +120,7 @@ export function makeCreateStoreHarness(
     repo,
     eventsService as any,
     opts.skeleton,
+    opts.snapshot,
   );
   return {
     command,

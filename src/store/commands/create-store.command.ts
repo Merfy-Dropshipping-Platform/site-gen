@@ -52,7 +52,15 @@ import {
 } from "../store-registry";
 import { storeSlugFromName } from "../store-slug";
 import { toStoreView, type StoreView } from "../store-view";
-import { THEME_CATALOG, type ThemeCatalog } from "../theme-catalog";
+import {
+  THEME_CATALOG,
+  type CatalogTheme,
+  type ThemeCatalog,
+} from "../theme-catalog";
+import {
+  ApplyThemeSnapshotCommand,
+  type ApplyThemeSnapshotEffect,
+} from "../theme-snapshot/apply-theme-snapshot.command";
 import { isNewThemeId } from "../../content/new-theme-pages";
 import { WriterSchema } from "../../content/writer";
 import {
@@ -123,15 +131,18 @@ export interface CreateStoreEffect {
 }
 
 /**
- * Заготовка при создании: `done` — сводка команды `PlaceSkeleton`; `started` — идёт фоном (не успела за таймаут или
- * `wait:false`); `failed` — отказ команды с её кодом. Повтор `PlaceSkeleton` доставит недостающее.
+ * Стартовое содержимое при создании: `done` — сводка команды `PlaceSkeleton` (заготовка nova) или
+ * `ApplyThemeSnapshot` (тема из магазина); `started` — идёт фоном (не успела за таймаут или `wait:false`); `failed` —
+ * отказ команды с её кодом. Повтор `PlaceSkeleton` доставит недостающее.
  */
 export type SkeletonStatus =
-  | { status: "done"; summary: PlaceSkeletonEffect }
+  | { status: "done"; summary: PlaceSkeletonEffect | ApplyThemeSnapshotEffect }
   | { status: "started" }
   | { status: "failed"; code: string };
 
-type SkeletonRun = () => Promise<CommandResult<PlaceSkeletonEffect>>;
+type SkeletonRun = () => Promise<
+  CommandResult<PlaceSkeletonEffect | ApplyThemeSnapshotEffect>
+>;
 
 type Reservation =
   | { kind: "created"; id: string; slug: string }
@@ -167,6 +178,10 @@ export class CreateStoreCommand {
     @Optional()
     @Inject(PlaceSkeletonCommand)
     private readonly skeleton?: Pick<PlaceSkeletonCommand, "execute">,
+    // Тема из магазина: страницы и секции снимка ставятся после сида, тем же ходом, что заготовка.
+    @Optional()
+    @Inject(ApplyThemeSnapshotCommand)
+    private readonly snapshot?: Pick<ApplyThemeSnapshotCommand, "execute">,
   ) {}
 
   async execute(raw: unknown): Promise<CommandResult<CreateStoreEffect>> {
@@ -190,7 +205,7 @@ export class CreateStoreCommand {
     const billing = await this.billing.readEntitlements(input.tenantId);
     const reservation = await this.registry.withTenantLock(
       input.tenantId,
-      (tx) => this.reserve(tx, input, theme.id, billing),
+      (tx) => this.reserve(tx, input, theme, billing),
     );
     if (reservation.kind === "refused")
       return refused(reservation.code, reservation.details);
@@ -212,7 +227,7 @@ export class CreateStoreCommand {
       publicUrl: null,
     });
 
-    const skeleton = this.skeletonRun(theme.id, reservation.id, input);
+    const skeleton = this.startingContentRun(theme, reservation.id, input);
     const { row, skeletonStatus } = await this.bringUp(
       reservation.id,
       input,
@@ -226,6 +241,25 @@ export class CreateStoreCommand {
       ready: store?.lifecycle.state === "ready",
       ...(skeletonStatus ? { skeleton: skeletonStatus } : {}),
     });
+  }
+
+  /** Стартовое содержимое: снимок у темы из магазина, иначе заготовка (по просьбе). */
+  private startingContentRun(
+    theme: CatalogTheme,
+    siteId: string,
+    input: CreateStoreInput,
+  ): SkeletonRun | undefined {
+    const command = this.snapshot;
+    if (!theme.baseThemeId) return this.skeletonRun(theme.id, siteId, input);
+    if (!command) return undefined;
+    return () =>
+      command.execute({
+        tenantId: input.tenantId,
+        siteId,
+        themeId: theme.id,
+        actorUserId: input.actorUserId,
+        writer: input.writer,
+      });
   }
 
   /** Заготовка — только по просьбе (`skeleton:true`), у новой темы и когда команда заготовки подключена. */
@@ -272,7 +306,7 @@ export class CreateStoreCommand {
   private async reserve(
     tx: StoreRegistryTx,
     input: CreateStoreInput,
-    themeId: string,
+    theme: CatalogTheme,
     billing: EntitlementsReading,
   ): Promise<Reservation> {
     if (input.ifNoStores) {
@@ -302,7 +336,9 @@ export class CreateStoreCommand {
       tenantId: input.tenantId,
       name: input.name,
       slug,
-      themeId,
+      // Тема из магазина рождается на своей основе (рендер и сид — основы), выбор темы — отдельной колонкой.
+      themeId: theme.baseThemeId ?? theme.id,
+      catalogThemeId: theme.baseThemeId ? theme.id : null,
       actorUserId: input.actorUserId,
     });
     return { kind: "created", id, slug };

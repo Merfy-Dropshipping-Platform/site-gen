@@ -136,6 +136,8 @@ export interface SitePatch {
   themeId?: string;
   themeAppliedAt?: Date;
   updatedBy?: string;
+  /** Тема из магазина, выбранная мерчантом (`site.catalog_theme_id`); `null` — снять. */
+  catalogThemeId?: string | null;
 }
 
 /**

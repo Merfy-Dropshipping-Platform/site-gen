@@ -11,9 +11,10 @@
  * собственный пакет витрины с главной страницей — тот же признак, по которому
  * `buildInitialRevision` строит стартовую ревизию. Строка `default` из
  * миграции 0002 пакета не имеет — в каталог не попадает без отдельной ветки
- * «под default» (тема = данные пакета). Своя тема на основе (`base_theme_id`)
- * пока тоже не попадает: витрина и конструктор рендерят только темы с
- * собственным пакетом; её создание — вместе с MCP.
+ * «под default» (тема = данные пакета). Тема на основе (`base_theme_id`)
+ * попадает, только когда основа — новая тема: это тема из магазина (снимок
+ * готового магазина, src/store/theme-snapshot/), магазин с ней рендерится
+ * основой. На основе старой темы рендерить нечем.
  */
 import { Inject, Injectable } from "@nestjs/common";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -100,10 +101,13 @@ const CATALOG_RULES: ReadonlyArray<
   // Своя тема видна только владельцу; тема платформы — всем.
   (row, tenantId) =>
     row.ownerTenantId == null || row.ownerTenantId === tenantId,
-  // Тема на основе ещё не рендерится ни витриной, ни конструктором.
-  (row) => row.baseThemeId == null,
-  // Нет пакета витрины — нечего показывать (так скрыта строка `default`).
-  (row) => hasStorefrontPackage(String(row.id)),
+  // Тема на основе — только тема из магазина: основа — новая тема, магазин с ней рендерится основой, а страницы и
+  // секции берёт из снимка (src/store/theme-snapshot/). На основе старой темы рендерить нечем.
+  (row) =>
+    row.baseThemeId == null || isNewThemeId(stringOrNull(row.baseThemeId)),
+  // Нет пакета витрины (своего или у основы) — нечего показывать (так скрыта строка `default`).
+  (row) =>
+    hasStorefrontPackage(stringOrNull(row.baseThemeId) ?? String(row.id)),
 ];
 
 const stringOrNull = (v: unknown): string | null =>

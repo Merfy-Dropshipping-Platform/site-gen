@@ -25,6 +25,7 @@ import {
   makeSiteRow,
 } from "../../__tests__/support/in-memory-lifecycle";
 import type { StoreRegistryTx } from "../../store-registry";
+import type { CatalogTheme, ThemeCatalog } from "../../theme-catalog";
 import { newThemeStarterRevision } from "../../../content/new-theme-pages";
 import { PlaceSkeletonCommand } from "../../skeleton/place-skeleton.command";
 import { SKELETON_LAYOUT } from "../../skeleton/skeleton-layout";
@@ -748,4 +749,80 @@ describe("CreateStore: магазин новой темы рождается п�
       expect(skeleton.execute).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("CreateStore: магазин сразу с темой из магазина", () => {
+  const withTaimen = (): ThemeCatalog => {
+    const themes = [
+      { id: "rose", name: "rose", slug: "rose", baseThemeId: null },
+      { id: "nova", name: "nova", slug: "nova", baseThemeId: null },
+      { id: "taimen", name: "Taimen", slug: "taimen", baseThemeId: "nova" },
+    ] as CatalogTheme[];
+    return {
+      defaultThemeId: "rose",
+      list: async () => themes,
+      find: async (id: string) => themes.find((t) => t.id === id) ?? null,
+    };
+  };
+  const applied = {
+    siteId: "x",
+    themeId: "taimen",
+    baseThemeId: "nova",
+    fromThemeId: "nova",
+    revisionId: "rev-2",
+    previousRevisionId: "rev-1",
+    sections: { total: 48, saved: 48, retired: 0, skipped: [] },
+  };
+
+  it("строка — на основе (nova) с выбором Taimen; после сида снимок, в ответе его сводка", async () => {
+    const snapshot = {
+      execute: jest.fn(async () => ({ ok: true, effect: applied })),
+    };
+    const skeleton = { execute: jest.fn() };
+    const { command, registry } = setup({
+      catalog: withTaimen(),
+      snapshot,
+      skeleton,
+    });
+    const result = await command.execute({
+      ...base,
+      themeId: "taimen",
+      wait: true,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(registry.inserted[0]).toMatchObject({
+      themeId: "nova",
+      catalogThemeId: "taimen",
+    });
+    expect(snapshot.execute).toHaveBeenCalledWith({
+      tenantId: "t1",
+      siteId: result.effect.store!.id,
+      themeId: "taimen",
+      actorUserId: "u1",
+      writer: undefined,
+    });
+    expect(skeleton.execute).not.toHaveBeenCalled();
+    expect(result.effect.skeleton).toEqual({
+      status: "done",
+      summary: applied,
+    });
+  });
+
+  it("без команды снимка — магазин на основе без стартового содержимого; у обычной темы выбора нет", async () => {
+    const { command, registry } = setup({ catalog: withTaimen() });
+    const result = await command.execute({
+      ...base,
+      themeId: "taimen",
+      wait: true,
+    });
+    await command.settle();
+    expect(result.ok && result.effect).not.toHaveProperty("skeleton");
+    await command.execute({ ...base, name: "Роза", themeId: "rose" });
+    await command.settle();
+    expect(registry.inserted[1]).toMatchObject({
+      themeId: "rose",
+      catalogThemeId: null,
+    });
+  });
 });

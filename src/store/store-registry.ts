@@ -25,6 +25,8 @@ export interface NewStoreRow {
   name: string;
   slug: string;
   themeId: string;
+  /** Тема из магазина, если выбрана она (`themeId` — её основа). */
+  catalogThemeId?: string | null;
   actorUserId: string;
 }
 
@@ -97,6 +99,7 @@ class DrizzleStoreRegistryTx implements StoreRegistryTx {
       slug: row.slug,
       status: "draft",
       themeId: row.themeId,
+      catalogThemeId: row.catalogThemeId ?? null,
       createdAt: now,
       updatedAt: now,
       createdBy: row.actorUserId,

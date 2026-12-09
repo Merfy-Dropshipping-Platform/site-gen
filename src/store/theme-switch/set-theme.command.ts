@@ -20,7 +20,7 @@
  * Ответ — эффект с отчётом: что перенесено, переименовано, приведено к
  * полной форме, пересеяно, убрано и потеряно.
  */
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { z } from "zod";
 import { StoreContentService } from "../../content/store-content.service";
 import { WriterSchema, labelsOf } from "../../content/writer";
@@ -39,6 +39,10 @@ import {
 } from "../theme-catalog";
 import { canonAsLoadedByPort } from "./canon-reference";
 import { planThemeSwitch, type ThemeSwitchReport } from "./theme-switch.plan";
+import {
+  ApplyThemeSnapshotCommand,
+  type ApplyThemeSnapshotEffect,
+} from "../theme-snapshot/apply-theme-snapshot.command";
 import { BackgroundWork, within } from "../shared/background-work";
 import { errorMessage } from "../shared/error-message";
 import { issuesOf } from "../shared/input-issues";
@@ -72,6 +76,8 @@ export interface SetThemeEffect {
   /** Ревизия, от которой команда строила новый документ. */
   previousRevisionId: string | null;
   report: ThemeSwitchReport | null;
+  /** Тема из магазина: секции снимка, записанные в магазин (у остальных тем ключа нет). */
+  snapshot?: ApplyThemeSnapshotEffect["sections"];
   republish: RepublishStatus;
 }
 
@@ -80,11 +86,17 @@ interface SiteRow {
   id: string;
   name: string | null;
   themeId: string | null;
+  /** Тема из магазина, если выбрана она (`themeId` тогда — её основа). */
+  catalogThemeId?: string | null;
   status: string | null;
   publicUrl: string | null;
   currentRevisionId: string | null;
   contentModel?: string | null;
 }
+
+/** Тема магазина для мерчанта: выбранная тема из магазина или `themeId`. */
+const chosenThemeOf = (site: SiteRow): string | null =>
+  site.catalogThemeId ?? site.themeId;
 
 /** Что команде нужно от sites-сервиса (реализует `SitesDomainService`). */
 export interface ThemeSwitchSites {
@@ -115,6 +127,10 @@ export class SetThemeCommand {
     @Inject(THEME_CATALOG) private readonly catalog: ThemeCatalog,
     @Inject(SitesEventsService)
     private readonly events: Pick<SitesEventsService, "emit">,
+    // Тема из магазина ставится снимком. Необязательна: тесты, собирающие команду руками, работают без неё.
+    @Optional()
+    @Inject(ApplyThemeSnapshotCommand)
+    private readonly snapshot?: Pick<ApplyThemeSnapshotCommand, "execute">,
   ) {}
 
   async execute(raw: unknown): Promise<CommandResult<SetThemeEffect>> {
@@ -135,7 +151,8 @@ export class SetThemeCommand {
     }
     const site = await this.sites.get(input.tenantId, input.siteId);
     if (!site) return refused("site_not_found");
-    if (site.themeId === theme.id) return ok(unchanged(site, theme.id));
+    if (chosenThemeOf(site) === theme.id) return ok(unchanged(site, theme.id));
+    if (theme.baseThemeId) return this.applySnapshot(site, input, theme.id);
 
     const canon = await this.sites.buildInitialRevision(theme.id);
     if (!canon)
@@ -179,6 +196,44 @@ export class SetThemeCommand {
   /** Дождаться фоновых переизданий, запущенных командой (тесты). */
   settle(): Promise<void> {
     return this.background.settle();
+  }
+
+  /**
+   * Тема из магазина: ревизия и секции снимка (`ApplyThemeSnapshot`), магазин переходит на основу темы. Дальше — как
+   * у любой смены темы: событие и переиздание опубликованного магазина (публикация переводит маршрут временного
+   * домена в раздачу новых тем).
+   */
+  private async applySnapshot(
+    site: SiteRow,
+    input: SetThemeInput,
+    themeId: string,
+  ): Promise<CommandResult<SetThemeEffect>> {
+    if (!this.snapshot) return refused("theme_canon_unavailable", { themeId });
+    const applied = await this.snapshot.execute({
+      tenantId: input.tenantId,
+      siteId: site.id,
+      themeId,
+      actorUserId: input.actorUserId,
+      writer: input.writer,
+    });
+    if (!applied.ok) return applied;
+    const effect = applied.effect;
+    this.events.emit("sites.site.updated", {
+      tenantId: input.tenantId,
+      siteId: site.id,
+      patch: { themeId: effect.baseThemeId, catalogThemeId: themeId },
+    });
+    return ok({
+      changed: true,
+      siteId: site.id,
+      fromThemeId: chosenThemeOf(site),
+      toThemeId: themeId,
+      revisionId: effect.revisionId,
+      previousRevisionId: effect.previousRevisionId,
+      report: null,
+      snapshot: effect.sections,
+      republish: await this.republish(site, input),
+    });
   }
 
   /** Канон прежней темы в виде порта; нет пакета темы — не с чем сравнивать. */
@@ -225,6 +280,8 @@ export class SetThemeCommand {
         site: toStoreContentSite(site),
         sitePatch: {
           themeId: toThemeId,
+          // Тема со своим пакетом: прежний выбор темы из магазина снимается.
+          catalogThemeId: null,
           themeAppliedAt: new Date(),
           ...(input.actorUserId ? { updatedBy: input.actorUserId } : {}),
         },
@@ -277,7 +334,7 @@ function unchanged(site: SiteRow, themeId: string): SetThemeEffect {
   return {
     changed: false,
     siteId: site.id,
-    fromThemeId: site.themeId,
+    fromThemeId: chosenThemeOf(site),
     toThemeId: themeId,
     revisionId: site.currentRevisionId,
     previousRevisionId: site.currentRevisionId,

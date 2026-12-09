@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { demoCollection, demoProduct } from '../src/demo-records';
 import { sectionInputTag } from '../src/input-tag';
 import { parseBuildInputs, type BuildInputs, type Entity } from '../src/inputs';
 import { renderShopPage, type ShopTheme } from '../src/page';
@@ -216,6 +217,67 @@ describe('записи полей секции', () => {
     expect(jsonOf(tag)).toMatchObject({
       data: { product: { id: P2, title: 'Плед', price: money(350000) }, page: null },
     });
+  });
+});
+
+// Метка «демо» темы из магазина (demo-records.ts): свитеры старых тем вместо товаров мерчанта, пока мерчант не выбрал
+// товар или коллекцию. Без метки — правила выше, как раньше.
+describe('демо-записи по метке темы из магазина', () => {
+  it('демо-коллекция — четыре разных свитера «Товар» за 2 500 ₽, ссылка на каталог', () => {
+    const demo = demoCollection();
+    expect(demo.products.map((item) => [item.title, item.price.amount, item.url])).toEqual(
+      Array.from({ length: 4 }, () => ['Товар', 250_000, '/catalog']),
+    );
+    expect(new Set(demo.products.map((item) => item.image)).size).toBe(4);
+    expect(demo.products[0]?.image).toMatch(/^data:image\/svg\+xml,%3Csvg[^ ]+$/);
+  });
+
+  it('коллекция с меткой — демо, а не товары магазина; deps нет; в блоке — тоже демо', () => {
+    expect(sectionRecords(card({ ...EMPTY, collection: 'merfy:demo' }), HOME).values.collection).toEqual(
+      demoCollection(),
+    );
+    const onlyCollection = {
+      ...card({ collection: 'merfy:demo' }),
+      recordFields: { collection: 'collection' as const },
+    };
+    expect(sectionRecords(onlyCollection, HOME).deps).toEqual([]);
+    const gallery: PlacedSection = {
+      id: 'gallery-1',
+      name: 'shop:gallery',
+      hash: '',
+      settings: {},
+      blocks: [{ id: 'tile-1', type: 'tile', settings: { collection: 'merfy:demo' } }],
+      blockRecordFields: { tile: { collection: 'collection' } },
+    };
+    expect(sectionRecords(gallery, HOME).blocks['tile-1']?.collection).toEqual(demoCollection());
+  });
+
+  it('товар с меткой — свитер по номеру по кругу', () => {
+    const productOf = (value: string) => sectionRecords(card({ ...EMPTY, product: value }), HOME).values.product;
+    expect(productOf('merfy:demo')).toEqual(demoProduct(0));
+    expect(productOf('merfy:demo:2')).toEqual(demoProduct(2));
+    expect(demoProduct(2).images).not.toEqual(demoProduct(0).images);
+    expect(demoProduct(4).images).toEqual(demoProduct(0).images);
+  });
+
+  it('без метки — как раньше: пусто — товары магазина, выбрано — запись; метка у блога и политики — не демо', () => {
+    const plain = sectionRecords(card(EMPTY), HOME).values;
+    expect(plain.collection).not.toEqual(demoCollection());
+    expect(plain.collection).toMatchObject({ productsCount: 2 });
+    expect(plain.product).toEqual(entry('product', P2)?.record);
+    expect(sectionRecords(card({ ...EMPTY, collection: 'kashemir' }), HOME).values.collection).toEqual(
+      entry('collection', C1)?.record,
+    );
+    const marked = sectionRecords(card({ ...EMPTY, posts: 'merfy:demo', policy: 'merfy:demo' }), HOME).values;
+    expect(marked.posts).toBeNull();
+    expect(marked.policy).toBeNull();
+    expect(sectionRecords(card({ ...EMPTY, product: 'merfy:demo:x' }), HOME).values.product).toBeNull();
+  });
+
+  it('метка работает и без индекса записей (превью без товаров)', () => {
+    expect(sectionRecords(card({ ...EMPTY, collection: 'merfy:demo' }), NO_PAGE_PROPS).values.collection).toEqual(
+      demoCollection(),
+    );
   });
 });
 

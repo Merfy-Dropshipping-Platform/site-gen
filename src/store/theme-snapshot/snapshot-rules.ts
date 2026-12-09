@@ -6,8 +6,10 @@
  *   - image, image-pair — непустая картинка становится заглушкой старых тем (`landscape-image.png` из
  *     packages/theme-base/public/placeholders, её адрес в хранилище — `ctx.placeholderImage`); пустая остаётся пустой;
  *   - video — пусто: видео-заглушки у секций нет, у старых тем на месте видео тоже картинка;
- *   - product, collection, blog, ext-record — выбор записи источника сбрасывается: пустое поле секция показывает по
- *     правилу сборки (товары и записи магазина мерчанта, packages/storefront-build/src/section-records.ts);
+ *   - product, collection, blog, ext-record — выбор записи источника сбрасывается. На главной и своих страницах
+ *     (`isDemoList`) товар и коллекция получают метку демо (`DEMO_MARK`): сборка показывает свитеры старых тем, пока
+ *     мерчант не выберет своё (решение владельца 10.12: «демо карточки… это тема»). На остальных страницах поле пустое —
+ *     правило сборки (товары магазина, packages/storefront-build/src/section-records.ts);
  *   - url — адрес страницы, которая есть в теме, и якорь остаются; адрес товара, коллекции, блога, внешний и почта —
  *     значение по умолчанию поля, если оно ведёт на страницу темы, иначе «/catalog»;
  *   - остальное (тексты, выборы, цвета, отступы, раскладка, меню) — как в источнике.
@@ -276,28 +278,67 @@ export function snapshotMenus(menus: unknown, ctx: SnapshotContext): unknown {
   );
 }
 
+/**
+ * Метка демо-записи сборки (storefront-build src/demo-records.ts): свитеры старых тем вместо товаров мерчанта, пока
+ * мерчант сам не выбрал товар или коллекцию в блоке. `merfy:demo:<n>` у товара — n-й свитер по кругу.
+ */
+export const DEMO_MARK = "merfy:demo";
+
+const DEMO_VALUES: Readonly<Record<string, (position: number) => string>> = {
+  product: (position) => `${DEMO_MARK}:${position}`,
+  collection: () => DEMO_MARK,
+};
+
+/**
+ * Списки обычных страниц, где выбор товаров и коллекций — демо: главная и свои страницы. На страницах товара, каталога,
+ * коллекции, в шапке и в корзине поле пустое — там настоящие товары, как у старых тем.
+ */
+export const isDemoList = (key: string): boolean =>
+  key === "home" || key.startsWith("page-custom-");
+
+/** Метки демо в полях товара и коллекции одного списка; номер свитера идёт по списку подряд. */
+type DemoMarks = (settings: Json, fields: readonly FieldSpec[]) => Json;
+
+const noMarks: DemoMarks = (settings) => settings;
+
+function demoMarks(): DemoMarks {
+  let position = 0;
+  return (settings, fields) => ({
+    ...settings,
+    ...Object.fromEntries(
+      fields.flatMap((field) => {
+        const make = DEMO_VALUES[field.kind];
+        return make ? [[field.id, make(position++)]] : [];
+      }),
+    ),
+  });
+}
+
 function snapshotInstance(
   instance: Json,
   fields: SectionFields,
   ctx: SnapshotContext,
+  marks: DemoMarks,
 ): Json {
   const next: Json = {
     ...instance,
-    settings: snapshotSettings(instance.settings, fields.fields, ctx),
+    settings: marks(
+      snapshotSettings(instance.settings, fields.fields, ctx),
+      fields.fields,
+    ),
   };
   if (Array.isArray(instance.blocks))
-    next.blocks = instance.blocks.map((block: unknown) =>
-      isRecord(block) && typeof block.type === "string"
-        ? {
-            ...block,
-            settings: snapshotSettings(
-              block.settings,
-              fields.blocks[block.type] ?? [],
-              ctx,
-            ),
-          }
-        : block,
-    );
+    next.blocks = instance.blocks.map((block: unknown) => {
+      if (!isRecord(block) || typeof block.type !== "string") return block;
+      const blockFields = fields.blocks[block.type] ?? [];
+      return {
+        ...block,
+        settings: marks(
+          snapshotSettings(block.settings, blockFields, ctx),
+          blockFields,
+        ),
+      };
+    });
   return next;
 }
 
@@ -309,17 +350,22 @@ export function snapshotLists(
 ): Json {
   const lists = isRecord(sections) ? sections : {};
   return Object.fromEntries(
-    Object.entries(lists).map(([key, list]) => [
-      key,
-      Array.isArray(list)
-        ? list.flatMap((instance: unknown) => {
-            if (!isRecord(instance) || typeof instance.section !== "string")
-              return [];
-            const fields = fieldsByName.get(instance.section);
-            return fields ? [snapshotInstance(instance, fields, ctx)] : [];
-          })
-        : list,
-    ]),
+    Object.entries(lists).map(([key, list]) => {
+      const marks = isDemoList(key) ? demoMarks() : noMarks;
+      return [
+        key,
+        Array.isArray(list)
+          ? list.flatMap((instance: unknown) => {
+              if (!isRecord(instance) || typeof instance.section !== "string")
+                return [];
+              const fields = fieldsByName.get(instance.section);
+              return fields
+                ? [snapshotInstance(instance, fields, ctx, marks)]
+                : [];
+            })
+          : list,
+      ];
+    }),
   );
 }
 

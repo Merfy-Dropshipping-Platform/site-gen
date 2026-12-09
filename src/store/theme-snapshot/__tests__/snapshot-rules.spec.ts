@@ -1,5 +1,6 @@
 import {
   CATALOG_PATH,
+  isDemoList,
   isThemeLink,
   pagePathsOf,
   sectionFieldsOf,
@@ -356,6 +357,23 @@ describe("правила снимка темы из магазина", () => {
         about: [
           { id: "t-1", section: "shop:text", settings: { text: "О нас" } },
         ],
+        "page-custom-1": [
+          {
+            id: "hero-2",
+            section: "shop:hero",
+            settings: { collection: "c-9" },
+          },
+        ],
+        product: [
+          {
+            id: "hero-3",
+            section: "shop:hero",
+            settings: { collection: "c-9" },
+            blocks: [
+              { id: "card-3", type: "card", settings: { product: "p-2" } },
+            ],
+          },
+        ],
         odd: "not-a-list",
       },
     };
@@ -372,13 +390,19 @@ describe("правила снимка темы из магазина", () => {
       {
         id: "hero-1",
         section: "shop:hero",
-        settings: { heading: "Тайга", photo: PH, link: "/o-nas" },
+        // Главная — обычная страница: коллекция и товар — метки демо (свитеры старых тем), номер свитера — подряд.
+        settings: {
+          heading: "Тайга",
+          photo: PH,
+          link: "/o-nas",
+          collection: "merfy:demo",
+        },
         wrapper: { padding: { top: 8, bottom: 8 } },
         blocks: [
           {
             id: "card-1",
             type: "card",
-            settings: { image: PH, product: null },
+            settings: { image: PH, product: "merfy:demo:1" },
           },
           {
             id: "card-2",
@@ -392,6 +416,26 @@ describe("правила снимка темы из магазина", () => {
     expect(lists.about).toEqual([
       { id: "t-1", section: "shop:text", settings: { text: "О нас" } },
     ]);
+    // Своя страница — тоже демо; страница товара — выбор сброшен, поле пустое: там настоящие товары.
+    expect(lists["page-custom-1"]).toEqual([
+      {
+        id: "hero-2",
+        section: "shop:hero",
+        settings: { collection: "merfy:demo" },
+      },
+    ]);
+    expect(lists.product).toEqual([
+      {
+        id: "hero-3",
+        section: "shop:hero",
+        settings: { collection: null },
+        blocks: [{ id: "card-3", type: "card", settings: { product: null } }],
+      },
+    ]);
+    expect(isDemoList("home")).toBe(true);
+    expect(isDemoList("page-custom-x")).toBe(true);
+    expect(isDemoList("catalog")).toBe(false);
+    expect(isDemoList("overlay")).toBe(false);
     expect(lists.odd).toBe("not-a-list");
     expect(snap.sections[0].files).not.toBe(sections[0].files);
     expect(snap.sections[1].files).toBe(sections[1].files);

@@ -85,6 +85,7 @@ function setup(
     themeRow: jest.fn(async () => opts.existing ?? null),
     save: saveMock,
     read: jest.fn(),
+    readTransfer: jest.fn(),
     retireSectionsExcept: jest.fn(),
   };
   const assets = {

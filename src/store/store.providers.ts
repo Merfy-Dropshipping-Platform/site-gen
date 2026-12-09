@@ -32,6 +32,13 @@ import {
   SKELETON_SECTIONS,
 } from "./skeleton/skeleton-sections";
 import { StorefrontBuilderClient } from "../storefront-preview/storefront-builder.client";
+import {
+  DrizzleThemeSnapshotStore,
+  THEME_SNAPSHOT_STORE,
+} from "./theme-snapshot/theme-snapshot.repository";
+import { S3ThemeAssets, THEME_ASSETS } from "./theme-snapshot/theme-assets";
+import { SnapshotThemeCommand } from "./theme-snapshot/snapshot-theme.command";
+import { ApplyThemeSnapshotCommand } from "./theme-snapshot/apply-theme-snapshot.command";
 
 export const STORE_PROVIDERS: Provider[] = [
   { provide: LIFECYCLE_REPOSITORY, useClass: DrizzleLifecycleRepository },
@@ -53,6 +60,11 @@ export const STORE_PROVIDERS: Provider[] = [
   PlaceSkeletonCommand,
   // Набор оформления заказа у существующих магазинов новой темы — фоном после старта (03.11).
   CheckoutSetJob,
+  // Темы из магазина (09.12): снимок готового магазина и его применение (кнопка «Выбрать тему», создание магазина).
+  { provide: THEME_SNAPSHOT_STORE, useClass: DrizzleThemeSnapshotStore },
+  { provide: THEME_ASSETS, useClass: S3ThemeAssets },
+  SnapshotThemeCommand,
+  ApplyThemeSnapshotCommand,
 ];
 
 export const STORE_CONTROLLERS: Type<unknown>[] = [StoreCommandsController];

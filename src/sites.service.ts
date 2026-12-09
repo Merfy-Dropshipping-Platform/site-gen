@@ -284,6 +284,13 @@ export function carryOverMenuLinks(
   return changed ? { ...next, pagesData: nextPages } : nextData;
 }
 
+/**
+ * Тема магазина в выборках для кабинета: выбранная тема из магазина (`catalog_theme_id`), иначе `theme_id`. Так
+ * магазин на основе nova показывает карточку Taimen, а не Nova (drizzle/0042).
+ */
+const chosenThemeJoin = () =>
+  sql`${schema.theme.id} = coalesce(${schema.site.catalogThemeId}, ${schema.site.themeId})`;
+
 /** Что нужно, чтобы поставить маршрут хостинга магазина. */
 interface HostingTarget {
   siteId: string;
@@ -396,6 +403,7 @@ export class SitesDomainService {
         slug: schema.site.slug,
         status: schema.site.status,
         themeId: schema.site.themeId,
+        catalogThemeId: schema.site.catalogThemeId,
         publicUrl: schema.site.publicUrl,
         branding: schema.site.branding,
         settings: schema.site.settings,
@@ -423,7 +431,7 @@ export class SitesDomainService {
         },
       })
       .from(schema.site)
-      .leftJoin(schema.theme, eq(schema.site.themeId, schema.theme.id))
+      .leftJoin(schema.theme, chosenThemeJoin())
       .where(
         and(
           eq(schema.site.tenantId, tenantId),
@@ -450,6 +458,7 @@ export class SitesDomainService {
         slug: schema.site.slug,
         status: schema.site.status,
         themeId: schema.site.themeId,
+        catalogThemeId: schema.site.catalogThemeId,
         currentRevisionId: schema.site.currentRevisionId,
         createdAt: schema.site.createdAt,
         updatedAt: schema.site.updatedAt,
@@ -483,7 +492,7 @@ export class SitesDomainService {
         },
       })
       .from(schema.site)
-      .leftJoin(schema.theme, eq(schema.site.themeId, schema.theme.id))
+      .leftJoin(schema.theme, chosenThemeJoin())
       .where(
         and(eq(schema.site.id, siteId), eq(schema.site.tenantId, tenantId)),
       );
@@ -503,6 +512,7 @@ export class SitesDomainService {
         slug: schema.site.slug,
         status: schema.site.status,
         themeId: schema.site.themeId,
+        catalogThemeId: schema.site.catalogThemeId,
         publicUrl: schema.site.publicUrl,
         branding: schema.site.branding,
         createdAt: schema.site.createdAt,
@@ -523,7 +533,7 @@ export class SitesDomainService {
         },
       })
       .from(schema.site)
-      .leftJoin(schema.theme, eq(schema.site.themeId, schema.theme.id))
+      .leftJoin(schema.theme, chosenThemeJoin())
       .where(
         and(
           or(eq(schema.site.slug, slug), ilike(schema.site.slug, slug)),
@@ -552,6 +562,7 @@ export class SitesDomainService {
         slug: schema.site.slug,
         status: schema.site.status,
         themeId: schema.site.themeId,
+        catalogThemeId: schema.site.catalogThemeId,
         publicUrl: schema.site.publicUrl,
         storageSlug: schema.site.storageSlug,
         branding: schema.site.branding,
@@ -576,7 +587,7 @@ export class SitesDomainService {
         },
       })
       .from(schema.site)
-      .leftJoin(schema.theme, eq(schema.site.themeId, schema.theme.id))
+      .leftJoin(schema.theme, chosenThemeJoin())
       .where(
         and(eq(schema.site.id, siteId), sql`${schema.site.deletedAt} IS NULL`),
       )
@@ -1239,6 +1250,8 @@ export class SitesDomainService {
       nextThemeId !== (existingSite?.themeId ?? null)
     ) {
       updates.themeAppliedAt = nextThemeId ? new Date() : null;
+      // Смена темы старым путём снимает выбор темы из магазина (drizzle/0042).
+      updates.catalogThemeId = null;
     }
     // Handle branding (logo + цвета + favicons) — shallow-merge, НЕ replace
     // (зеркалит settings-merge ниже). Частичный сейв цветов/лого из BrandingModal

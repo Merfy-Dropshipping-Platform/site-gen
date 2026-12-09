@@ -196,6 +196,10 @@ export const site = pgTable("site", {
   // Не раньше этого времени доводчик берёт строку: пауза повтора или аренда
   // идущего прохода. NULL — строку можно брать сразу.
   lifecycleNextAt: timestamp("lifecycle_next_at", { withTimezone: true }),
+  // Тема каталога, которую выбрал мерчант, когда это тема из магазина (drizzle/0042): у магазина `themeId` — её
+  // основа (nova), рендер и сборка идут по основе, а кабинет и каталог показывают выбранную тему. NULL — тема
+  // магазина и есть `themeId`.
+  catalogThemeId: text("catalog_theme_id"),
 });
 
 export const siteDomain = pgTable("site_domain", {
@@ -986,3 +990,25 @@ export const designOwnedSites = pgTable(
     pk: primaryKey({ columns: [table.siteId, table.domain] }),
   }),
 );
+
+/**
+ * theme_snapshot — снимок темы из магазина (drizzle/0042): готовый магазин-источник, снятый командой
+ * `sites.cmd.snapshot_theme` (src/store/theme-snapshot/). document — ревизия источника с заглушками картинок,
+ * сброшенными выборами товаров и коллекций и меню только на страницы магазина; sections — файлы его опубликованных
+ * своих секций с теми же заглушками в значениях по умолчанию. Применяет `ApplyThemeSnapshot`: ревизия магазина из
+ * document, секции — через сборщик витрин. Повторный снимок перезаписывает строку; строку темы каталога
+ * (theme, base_theme_id = основа) пишет тот же снимок.
+ */
+export const themeSnapshot = pgTable("theme_snapshot", {
+  themeId: text("theme_id").primaryKey(),
+  sourceSiteId: text("source_site_id").notNull(),
+  sourceRevisionId: text("source_revision_id").notNull(),
+  document: jsonb("document").notNull(),
+  sections: jsonb("sections").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});

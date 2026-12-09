@@ -297,7 +297,7 @@ function onlyLists(
 }
 
 /** `work` по списку, не больше `size` разом. */
-async function inPool<T>(
+export async function inPool<T>(
   items: readonly T[],
   size: number,
   work: (item: T) => Promise<void>,

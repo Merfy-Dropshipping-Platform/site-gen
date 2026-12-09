@@ -8,8 +8,9 @@
  *   3. ревизия снимка И `themeId` = основа темы (nova), `catalogThemeId` = тема, дата выбора — одной записью с CAS от
  *      прочитанной версии (`revision_conflict`). Своё описание бренда мерчанта (`brand`) остаётся. Порядок такой
  *      потому, что сборщик витрин принимает свои секции только у магазина новой темы;
- *   4. черновики своих секций магазина, которых нет в теме, перестают быть текущими: секции прежней темы не держат
- *      роли (корзина, поиск) и не путают конструктор. Строки остаются в истории;
+ *   4. свои секции магазина, которых нет в теме, — не черновик и не на витрине: секции прежней темы не держат
+ *      роли (корзина, поиск), не путают конструктор и не попадают в следующую сборку (публикация снимает с витрины
+ *      только имена с черновиком). Строки остаются в истории;
  *   5. секции темы — своими секциями магазина через сборщик витрин, как у заготовки (`/sections/save`), не больше
  *      `SKELETON_SAVE_CONCURRENCY` разом. Та же секция с тем же кодом сборщик отвечает «без изменений».
  *
@@ -64,7 +65,7 @@ export interface ApplyThemeSnapshotEffect {
   sections: {
     total: number;
     saved: number;
-    /** Черновики прежней темы, переставшие быть текущими. */
+    /** Строки секций прежней темы, снятые из черновиков и с витрины. */
     retired: number;
     skipped: { name: string; reason: string }[];
   };
@@ -185,7 +186,7 @@ export class ApplyThemeSnapshotCommand {
     }
 
     const names = snapshot.sections.map((section) => section.name);
-    const retired = await this.store.retireDraftsExcept(site.id, names);
+    const retired = await this.store.retireSectionsExcept(site.id, names);
     const skipped: { name: string; reason: string }[] = [];
     let saved = 0;
     await inPool(

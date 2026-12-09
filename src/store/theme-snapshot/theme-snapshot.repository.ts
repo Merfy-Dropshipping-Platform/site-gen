@@ -3,7 +3,7 @@
  * его текущая ревизия и опубликованные свои секции; черновики своих секций магазина при смене темы.
  */
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, notInArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { PG_CONNECTION } from "../../constants";
 import * as schema from "../../db/schema";
@@ -58,8 +58,14 @@ export interface ThemeSnapshotStore {
   ): Promise<void>;
   /** Снимок темы с её основой или `null`. */
   read(themeId: string): Promise<StoredSnapshot | null>;
-  /** Снять флаг черновика у своих секций магазина, которых нет в `keep` (имена с префиксом). Ответ — сколько снято. */
-  retireDraftsExcept(siteId: string, keep: readonly string[]): Promise<number>;
+  /**
+   * Свои секции магазина, которых нет в `keep` (имена с префиксом), — не черновик и не на витрине: секции прежней
+   * темы уходят из конструктора и из следующей сборки. Ответ — сколько строк снято.
+   */
+  retireSectionsExcept(
+    siteId: string,
+    keep: readonly string[],
+  ): Promise<number>;
 }
 
 export const THEME_SNAPSHOT_STORE = Symbol("THEME_SNAPSHOT_STORE");
@@ -213,18 +219,23 @@ export class DrizzleThemeSnapshotStore implements ThemeSnapshotStore {
     };
   }
 
-  async retireDraftsExcept(
+  async retireSectionsExcept(
     siteId: string,
     keep: readonly string[],
   ): Promise<number> {
     const own = and(
       eq(schema.storefrontSection.author, "shop"),
       eq(schema.storefrontSection.owner, siteId),
-      eq(schema.storefrontSection.draft, true),
+      or(
+        eq(schema.storefrontSection.draft, true),
+        eq(schema.storefrontSection.published, true),
+      ),
     );
+    // Публикация снимает с витрины только имена, у которых есть черновик: секции прежней темы без снятия
+    // published остались бы в сборке (глобальные — на каждой странице).
     const rows = await this.db
       .update(schema.storefrontSection)
-      .set({ draft: false })
+      .set({ draft: false, published: false })
       .where(
         keep.length > 0
           ? and(own, notInArray(schema.storefrontSection.name, [...keep]))

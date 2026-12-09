@@ -1,3 +1,4 @@
+import { demoRecordOf } from './demo-records';
 import type { CodeSection } from './inputs';
 import {
   BLOG_ARTICLES_MAX,
@@ -148,8 +149,10 @@ const EMPTY_RULES: Readonly<Record<RecordFieldKind, (index: RecordIndex) => Fiel
   policy: (): FieldRecords => ({ value: null, deps: [] }),
 };
 
-// Записи одного поля: выбранная запись, запись страницы или правило пустого поля (Р8г-3).
+// Записи одного поля: демо по метке темы из магазина, выбранная запись, запись страницы или правило пустого поля (Р8г-3).
 function fieldRecords(props: PageProps, kind: RecordFieldKind, value: unknown): FieldRecords {
+  const demo = demoRecordOf(kind, value);
+  if (demo !== null) return { value: demo, deps: [] };
   const index = props.records;
   if (index === undefined) return { value: null, deps: [] };
   if (typeof value === 'string' && value !== '') {

@@ -6,6 +6,7 @@
  *   sites.query.store_status  — вид магазина с состоянием рождения (И3)
  *   sites.cmd.place_skeleton  — `PlaceSkeleton`: заготовка магазина новой темы (решение 7 спеки MCP «Секции и SDK»)
  *   sites.cmd.snapshot_theme  — `SnapshotTheme`: тема каталога из готового магазина (scripts/snapshot-theme.mjs)
+ *   sites.cmd.export_theme / sites.cmd.import_theme — перенос темы из магазина между контурами (тот же скрипт)
  *
  * Ответ команды — эффект (`{ success: true, data }`) или отказ с машинным
  * `code` и деталями (`{ success: false, code, message, …}`), см.
@@ -14,6 +15,10 @@
  */
 import { Controller, Inject, Logger, Optional } from "@nestjs/common";
 import { SnapshotThemeCommand } from "./theme-snapshot/snapshot-theme.command";
+import {
+  ExportThemeCommand,
+  ImportThemeCommand,
+} from "./theme-snapshot/theme-transfer.command";
 import { MessagePattern, Payload } from "@nestjs/microservices";
 import { z } from "zod";
 import { CreateStoreCommand } from "./commands/create-store.command";
@@ -65,6 +70,12 @@ export class StoreCommandsController {
       SnapshotThemeCommand,
       "execute"
     >,
+    @Optional()
+    @Inject(ExportThemeCommand)
+    private readonly exportThemeCommand?: Pick<ExportThemeCommand, "execute">,
+    @Optional()
+    @Inject(ImportThemeCommand)
+    private readonly importThemeCommand?: Pick<ImportThemeCommand, "execute">,
   ) {}
 
   @MessagePattern("sites.cmd.snapshot_theme")
@@ -72,6 +83,20 @@ export class StoreCommandsController {
     const command = this.snapshotThemeCommand;
     if (!command) return failure("not_available");
     return this.run("snapshot_theme", () => command.execute(data));
+  }
+
+  @MessagePattern("sites.cmd.export_theme")
+  async exportTheme(@Payload() data: unknown) {
+    const command = this.exportThemeCommand;
+    if (!command) return failure("not_available");
+    return this.run("export_theme", () => command.execute(data));
+  }
+
+  @MessagePattern("sites.cmd.import_theme")
+  async importTheme(@Payload() data: unknown) {
+    const command = this.importThemeCommand;
+    if (!command) return failure("not_available");
+    return this.run("import_theme", () => command.execute(data));
   }
 
   @MessagePattern("sites.cmd.create_store")

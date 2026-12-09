@@ -38,6 +38,10 @@ import {
 } from "./theme-snapshot/theme-snapshot.repository";
 import { S3ThemeAssets, THEME_ASSETS } from "./theme-snapshot/theme-assets";
 import { SnapshotThemeCommand } from "./theme-snapshot/snapshot-theme.command";
+import {
+  ExportThemeCommand,
+  ImportThemeCommand,
+} from "./theme-snapshot/theme-transfer.command";
 import { ApplyThemeSnapshotCommand } from "./theme-snapshot/apply-theme-snapshot.command";
 
 export const STORE_PROVIDERS: Provider[] = [
@@ -65,6 +69,9 @@ export const STORE_PROVIDERS: Provider[] = [
   { provide: THEME_ASSETS, useClass: S3ThemeAssets },
   SnapshotThemeCommand,
   ApplyThemeSnapshotCommand,
+  // Перенос темы из магазина между контурами (dev → прод): магазины-источники есть только на dev.
+  ExportThemeCommand,
+  ImportThemeCommand,
 ];
 
 export const STORE_CONTROLLERS: Type<unknown>[] = [StoreCommandsController];

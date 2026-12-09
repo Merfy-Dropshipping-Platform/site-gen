@@ -114,6 +114,8 @@ suite("хранилище снимков тем на Postgres", () => {
       name: "Taimen",
       themeId: "nova",
       revisionId: `${P}rev`,
+      publicUrl: null,
+      contentModel: "document",
     });
     expect(source?.sections).toEqual([
       {

@@ -14,6 +14,11 @@ import * as path from "path";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 import { isNewThemeId } from "../../content/new-theme-pages";
+import {
+  toStoreContentSite,
+  type StoreContent,
+} from "../../content/store-content.port";
+import { StoreContentService } from "../../content/store-content.service";
 import { ok, refused, type CommandResult } from "../commands/command-result";
 import { issuesOf } from "../shared/input-issues";
 import { PLACEHOLDER_IMAGE_FILE, takeSnapshot } from "./snapshot-rules";
@@ -63,6 +68,8 @@ export class SnapshotThemeCommand {
   constructor(
     @Inject(THEME_SNAPSHOT_STORE) private readonly store: ThemeSnapshotStore,
     @Inject(THEME_ASSETS) private readonly assets: ThemeAssets,
+    @Inject(StoreContentService)
+    private readonly content: Pick<StoreContent, "load">,
   ) {}
 
   async execute(raw: unknown): Promise<CommandResult<SnapshotThemeEffect>> {
@@ -79,6 +86,15 @@ export class SnapshotThemeCommand {
     if (existing && existing.baseThemeId === null)
       return refused("theme_id_taken", { themeId: input.themeId });
 
+    // Документ — через порт контента как лежит в ревизии: таблица ревизий только за портом.
+    const { document } = await this.content.load(source.id, {
+      revisionId: source.revisionId,
+      site: toStoreContentSite({
+        ...source,
+        currentRevisionId: source.revisionId,
+      }),
+      asStored: true,
+    });
     const placeholderImage = await this.assets.upload(
       `${PLATFORM_PREFIX}/theme-placeholders/landscape-image.png`,
       readFileSync(path.join(process.cwd(), PLACEHOLDER_IMAGE_FILE)),
@@ -94,7 +110,7 @@ export class SnapshotThemeCommand {
       null;
 
     const snapshot = takeSnapshot({
-      document: source.document,
+      document,
       sections: source.sections,
       placeholderImage,
     });

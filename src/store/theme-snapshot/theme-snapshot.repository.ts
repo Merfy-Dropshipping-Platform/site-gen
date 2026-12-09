@@ -14,7 +14,8 @@ export interface SourceStore {
   name: string;
   themeId: string | null;
   revisionId: string;
-  document: Record<string, unknown>;
+  publicUrl: string | null;
+  contentModel: string | null;
   sections: SnapshotSection[];
 }
 
@@ -100,17 +101,14 @@ export class DrizzleThemeSnapshotStore implements ThemeSnapshotStore {
         name: schema.site.name,
         themeId: schema.site.themeId,
         revisionId: schema.site.currentRevisionId,
-        document: schema.siteRevision.data,
+        publicUrl: schema.site.publicUrl,
+        contentModel: schema.site.contentModel,
       })
       .from(schema.site)
-      .innerJoin(
-        schema.siteRevision,
-        eq(schema.siteRevision.id, schema.site.currentRevisionId),
-      )
       .where(
         and(eq(schema.site.id, siteId), sql`${schema.site.deletedAt} IS NULL`),
       );
-    if (!site?.revisionId || !isRecord(site.document)) return null;
+    if (!site?.revisionId) return null;
     const rows = await this.db
       .select({
         name: schema.storefrontSection.name,
@@ -131,7 +129,8 @@ export class DrizzleThemeSnapshotStore implements ThemeSnapshotStore {
       name: site.name,
       themeId: site.themeId,
       revisionId: site.revisionId,
-      document: site.document,
+      publicUrl: site.publicUrl,
+      contentModel: site.contentModel,
       sections: rows.map((row) => ({
         name: row.name,
         kind: row.kind,

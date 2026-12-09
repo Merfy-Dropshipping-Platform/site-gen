@@ -7,23 +7,26 @@ import type {
 const PH =
   "https://minio.test/merfy-sites/branding/platform/theme-placeholders/landscape-image.png";
 
+const DOCUMENT = {
+  pages: [{ id: "home", slug: "/" }],
+  sections: {
+    home: [
+      {
+        id: "h-1",
+        section: "shop:hero",
+        settings: { photo: "https://minio.test/a.jpg", heading: "Тайга" },
+      },
+    ],
+  },
+};
+
 const SOURCE: SourceStore = {
   id: "src-1",
   name: "Taimen",
   themeId: "nova",
   revisionId: "rev-7",
-  document: {
-    pages: [{ id: "home", slug: "/" }],
-    sections: {
-      home: [
-        {
-          id: "h-1",
-          section: "shop:hero",
-          settings: { photo: "https://minio.test/a.jpg", heading: "Тайга" },
-        },
-      ],
-    },
-  },
+  publicUrl: "https://src1.dev.merfy.ru",
+  contentModel: "document",
   sections: [
     {
       name: "shop:hero",
@@ -91,17 +94,19 @@ function setup(
         : `https://minio.test/merfy-sites/${key}`,
     ),
   };
+  const load = jest.fn(async () => ({ document: DOCUMENT, version: "rev-7" }));
   return {
-    command: new SnapshotThemeCommand(store, assets),
+    command: new SnapshotThemeCommand(store, assets, { load }),
     store,
     saveMock,
     assets,
+    load,
   };
 }
 
 describe("SnapshotTheme — тема каталога из готового магазина", () => {
   it("снимок с заглушками и строка темы на основе источника, видна всем; превью — в хранилище", async () => {
-    const { command, store, assets } = setup();
+    const { command, store, assets, load } = setup();
     const result = await command.execute({
       sourceSiteId: "src-1",
       themeId: "taimen",
@@ -110,6 +115,18 @@ describe("SnapshotTheme — тема каталога из готового ма
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    // Документ — через порт контента: ревизия источника как лежит.
+    expect(load).toHaveBeenCalledWith("src-1", {
+      revisionId: "rev-7",
+      site: {
+        themeId: "nova",
+        publicUrl: "https://src1.dev.merfy.ru",
+        name: "Taimen",
+        currentRevisionId: "rev-7",
+        contentModel: "document",
+      },
+      asStored: true,
+    });
     expect(result.effect).toMatchObject({
       themeId: "taimen",
       baseThemeId: "nova",

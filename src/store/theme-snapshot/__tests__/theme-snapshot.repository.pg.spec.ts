@@ -194,6 +194,30 @@ suite("хранилище снимков тем на Postgres", () => {
         { name: "shop:hero", kind: "section", files: { "section.json": "{}" } },
       ],
     });
+    // Перенос на другой контур: строка темы без превью и снимок.
+    expect(await store.readTransfer(THEME)).toEqual({
+      theme: {
+        id: THEME,
+        name: "Taimen 2",
+        description: null,
+        baseThemeId: "nova",
+        fitsFor: null,
+        tags: null,
+      },
+      snapshot: {
+        sourceSiteId: SOURCE,
+        sourceRevisionId: `${P}rev`,
+        document: { v: 2 },
+        sections: [
+          {
+            name: "shop:hero",
+            kind: "section",
+            files: { "section.json": "{}" },
+          },
+        ],
+      },
+    });
+    expect(await store.readTransfer(`${P}missing`)).toBeNull();
   });
 
   it("секции магазина вне темы — не черновик и не на витрине; без списка — все", async () => {

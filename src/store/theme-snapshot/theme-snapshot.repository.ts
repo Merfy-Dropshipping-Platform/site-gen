@@ -30,6 +30,17 @@ export interface CatalogThemeRow {
   previewMobile: string | null;
 }
 
+/** Тема из магазина целиком — для переноса на другой контур (scripts/snapshot-theme.mjs --export / --import). */
+export interface ThemeTransfer {
+  theme: Omit<CatalogThemeRow, "previewDesktop" | "previewMobile">;
+  snapshot: {
+    sourceSiteId: string;
+    sourceRevisionId: string;
+    document: Record<string, unknown>;
+    sections: SnapshotSection[];
+  };
+}
+
 export interface StoredSnapshot {
   themeId: string;
   baseThemeId: string;
@@ -58,6 +69,8 @@ export interface ThemeSnapshotStore {
   ): Promise<void>;
   /** Снимок темы с её основой или `null`. */
   read(themeId: string): Promise<StoredSnapshot | null>;
+  /** Тема из магазина со снимком для переноса или `null` (нет снимка или тема со своим пакетом). */
+  readTransfer(themeId: string): Promise<ThemeTransfer | null>;
   /**
    * Свои секции магазина, которых нет в `keep` (имена с префиксом), — не черновик и не на витрине: секции прежней
    * темы уходят из конструктора и из следующей сборки. Ответ — сколько строк снято.
@@ -216,6 +229,45 @@ export class DrizzleThemeSnapshotStore implements ThemeSnapshotStore {
       baseThemeId: row.baseThemeId,
       document: row.document,
       sections: sectionsOf(row.sections),
+    };
+  }
+
+  async readTransfer(themeId: string): Promise<ThemeTransfer | null> {
+    const [row] = await this.db
+      .select({
+        id: schema.theme.id,
+        name: schema.theme.name,
+        description: schema.theme.description,
+        baseThemeId: schema.theme.baseThemeId,
+        fitsFor: schema.theme.fitsFor,
+        tags: schema.theme.tags,
+        sourceSiteId: schema.themeSnapshot.sourceSiteId,
+        sourceRevisionId: schema.themeSnapshot.sourceRevisionId,
+        document: schema.themeSnapshot.document,
+        sections: schema.themeSnapshot.sections,
+      })
+      .from(schema.themeSnapshot)
+      .innerJoin(
+        schema.theme,
+        eq(schema.theme.id, schema.themeSnapshot.themeId),
+      )
+      .where(eq(schema.themeSnapshot.themeId, themeId));
+    if (!row?.baseThemeId || !isRecord(row.document)) return null;
+    return {
+      theme: {
+        id: row.id,
+        name: row.name,
+        description: row.description ?? null,
+        baseThemeId: row.baseThemeId,
+        fitsFor: row.fitsFor ?? null,
+        tags: row.tags ?? null,
+      },
+      snapshot: {
+        sourceSiteId: row.sourceSiteId,
+        sourceRevisionId: row.sourceRevisionId,
+        document: row.document,
+        sections: sectionsOf(row.sections),
+      },
     };
   }
 

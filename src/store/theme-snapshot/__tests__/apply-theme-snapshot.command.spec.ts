@@ -79,6 +79,7 @@ function setup(
     read: jest.fn(async () =>
       opts.snapshot === undefined ? SNAPSHOT : opts.snapshot,
     ),
+    readTransfer: jest.fn(),
     retireSectionsExcept: retire,
   };
   const sections = {

@@ -9,8 +9,6 @@
  *   4. снимок по правилам snapshot-rules.ts и строка темы каталога (`base_theme_id` — тема источника, владельца нет —
  *      видна всем) — одной транзакцией. Повтор обновляет тему; превью без новых файлов остаются прежними.
  */
-import { readFileSync } from "fs";
-import * as path from "path";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 import { isNewThemeId } from "../../content/new-theme-pages";
@@ -21,10 +19,11 @@ import {
 import { StoreContentService } from "../../content/store-content.service";
 import { ok, refused, type CommandResult } from "../commands/command-result";
 import { issuesOf } from "../shared/input-issues";
-import { PLACEHOLDER_IMAGE_FILE, takeSnapshot } from "./snapshot-rules";
+import { takeSnapshot } from "./snapshot-rules";
 import {
-  PLATFORM_PREFIX,
   THEME_ASSETS,
+  uploadPlaceholder,
+  uploadPreview,
   type ThemeAssets,
 } from "./theme-assets";
 import {
@@ -34,20 +33,26 @@ import {
 
 const base64Png = z.string().min(1).max(8_000_000);
 
+/** Скриншоты главной (PNG в base64): десктоп 1440 и телефон 390. */
+export const ThemePreviewsSchema = z
+  .object({ desktop: base64Png.optional(), mobile: base64Png.optional() })
+  .optional();
+
+/** id темы каталога: строчные латинские буквы, цифры и дефисы. */
+export const ThemeIdSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
 export const SnapshotThemeInputSchema = z.object({
   sourceSiteId: z.string().trim().min(1),
-  themeId: z
-    .string()
-    .trim()
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  themeId: ThemeIdSchema,
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().max(500).optional(),
   fitsFor: z.array(z.string().trim().min(1)).max(20).optional(),
   tags: z.array(z.string().trim().min(1)).max(20).optional(),
-  /** Скриншоты главной источника (PNG в base64): десктоп 1440 и телефон 390. */
-  previews: z
-    .object({ desktop: base64Png.optional(), mobile: base64Png.optional() })
-    .optional(),
+  /** Скриншоты главной источника. */
+  previews: ThemePreviewsSchema,
 });
 export type SnapshotThemeInput = z.infer<typeof SnapshotThemeInputSchema>;
 
@@ -95,17 +100,23 @@ export class SnapshotThemeCommand {
       }),
       asStored: true,
     });
-    const placeholderImage = await this.assets.upload(
-      `${PLATFORM_PREFIX}/theme-placeholders/landscape-image.png`,
-      readFileSync(path.join(process.cwd(), PLACEHOLDER_IMAGE_FILE)),
-      "image/png",
-    );
+    const placeholderImage = await uploadPlaceholder(this.assets);
     const previewDesktop =
-      (await this.preview(input.themeId, "desktop", input.previews?.desktop)) ??
+      (await uploadPreview(
+        this.assets,
+        input.themeId,
+        "desktop",
+        input.previews?.desktop,
+      )) ??
       existing?.previewDesktop ??
       null;
     const previewMobile =
-      (await this.preview(input.themeId, "mobile", input.previews?.mobile)) ??
+      (await uploadPreview(
+        this.assets,
+        input.themeId,
+        "mobile",
+        input.previews?.mobile,
+      )) ??
       existing?.previewMobile ??
       null;
 
@@ -148,20 +159,5 @@ export class SnapshotThemeCommand {
       previewDesktop,
       previewMobile,
     });
-  }
-
-  /** Превью в хранилище; адрес с отметкой времени — повторный снимок не застрянет в кэше. */
-  private async preview(
-    themeId: string,
-    view: "desktop" | "mobile",
-    png: string | undefined,
-  ): Promise<string | null> {
-    if (!png) return null;
-    const url = await this.assets.upload(
-      `${PLATFORM_PREFIX}/themes/${themeId}/${view}.png`,
-      Buffer.from(png, "base64"),
-      "image/png",
-    );
-    return `${url}?v=${Date.now()}`;
   }
 }

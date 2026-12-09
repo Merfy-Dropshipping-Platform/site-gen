@@ -151,7 +151,7 @@ describe("DbThemeCatalog: этап 3.4 — «подходит для», влад
     expect(await catalog.find("flux", "t1")).toBeNull();
   });
 
-  it("своя тема на основе (base_theme_id) пока не пригодна: витрина рендерит только темы с собственным пакетом", async () => {
+  it("тема на основе старой темы не пригодна: рендерить её нечем", async () => {
     const rows = [
       themeRow("rose"),
       themeRow("my-rose", { ownerTenantId: "t1", baseThemeId: "rose" }),
@@ -159,5 +159,25 @@ describe("DbThemeCatalog: этап 3.4 — «подходит для», влад
     const catalog = new DbThemeCatalog(dbWith(rows).db as any);
     expect((await catalog.list("t1")).map((t) => t.id)).toEqual(["rose"]);
     expect(await catalog.find("my-rose", "t1")).toBeNull();
+  });
+
+  it("тема из магазина (основа — новая тема) видна всем и несёт основу; на основе неизвестной темы — нет", async () => {
+    const rows = [
+      themeRow("rose"),
+      themeRow("nova", { templateId: "nova" }),
+      themeRow("taimen", { baseThemeId: "nova", templateId: "nova" }),
+      themeRow("broken", { baseThemeId: "ghost" }),
+    ];
+    const catalog = new DbThemeCatalog(dbWith(rows).db as any);
+    expect((await catalog.list()).map((t) => t.id)).toEqual([
+      "rose",
+      "nova",
+      "taimen",
+    ]);
+    expect(await catalog.find("taimen", "t-any")).toMatchObject({
+      id: "taimen",
+      baseThemeId: "nova",
+    });
+    expect(await catalog.find("broken")).toBeNull();
   });
 });

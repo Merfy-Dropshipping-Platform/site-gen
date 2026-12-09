@@ -5,13 +5,15 @@
  *   sites.cmd.set_theme       — `SetTheme` (кусок 3.3)
  *   sites.query.store_status  — вид магазина с состоянием рождения (И3)
  *   sites.cmd.place_skeleton  — `PlaceSkeleton`: заготовка магазина новой темы (решение 7 спеки MCP «Секции и SDK»)
+ *   sites.cmd.snapshot_theme  — `SnapshotTheme`: тема каталога из готового магазина (scripts/snapshot-theme.mjs)
  *
  * Ответ команды — эффект (`{ success: true, data }`) или отказ с машинным
  * `code` и деталями (`{ success: false, code, message, …}`), см.
  * commands/command-result.ts. Старые `sites.create_site` / `sites.update_site`
  * работают как раньше — шлюз переедет на команды отдельным куском (3.5).
  */
-import { Controller, Inject, Logger } from "@nestjs/common";
+import { Controller, Inject, Logger, Optional } from "@nestjs/common";
+import { SnapshotThemeCommand } from "./theme-snapshot/snapshot-theme.command";
 import { MessagePattern, Payload } from "@nestjs/microservices";
 import { z } from "zod";
 import { CreateStoreCommand } from "./commands/create-store.command";
@@ -56,7 +58,21 @@ export class StoreCommandsController {
       PlaceSkeletonCommand,
       "execute"
     >,
+    // Снимок темы из магазина — служебная команда (scripts/snapshot-theme.mjs). Необязательна для старых spec.
+    @Optional()
+    @Inject(SnapshotThemeCommand)
+    private readonly snapshotThemeCommand?: Pick<
+      SnapshotThemeCommand,
+      "execute"
+    >,
   ) {}
+
+  @MessagePattern("sites.cmd.snapshot_theme")
+  async snapshotTheme(@Payload() data: unknown) {
+    const command = this.snapshotThemeCommand;
+    if (!command) return failure("not_available");
+    return this.run("snapshot_theme", () => command.execute(data));
+  }
 
   @MessagePattern("sites.cmd.create_store")
   async createStore(@Payload() data: unknown) {

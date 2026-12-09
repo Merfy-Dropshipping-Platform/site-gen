@@ -295,6 +295,13 @@
       "when": 1793145600000,
       "tag": "0041_design_looks",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1793232000000,
+      "tag": "0042_theme_snapshot",
+      "breakpoints": true
     }
   ]
 }

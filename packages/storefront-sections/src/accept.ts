@@ -41,6 +41,8 @@ export interface AcceptOptions {
   // Основа копии магазина — отпечаток версии библиотеки (library-update.ts), уже проверенный вызывающим. Нет — правка
   // наследует основу прошлой текущей.
   libraryBase?: string;
+  // Свободный экспериментальный режим: разрешить произвольные значения Tailwind.
+  freeStyles?: boolean;
 }
 
 export type AcceptResult =
@@ -200,7 +202,10 @@ export async function acceptSection(
   if (answer !== null) return withBase(deps.db, answer, options.libraryBase);
   const retired = await overlayRetiredProblems(deps.db, fields, manifest.value);
   if (retired.length > 0) return refused(retired);
-  const prepared = await prepareInWorker({ prefix: fields.prefix, files }, deps.sandbox ?? DEFAULT_SANDBOX);
+  const prepared = await prepareInWorker(
+    { prefix: fields.prefix, files, ...(options.freeStyles === true ? { freeStyles: true } : {}) },
+    deps.sandbox ?? DEFAULT_SANDBOX,
+  );
   if (!prepared.ok) return refused(prepared.problems);
   const scriptHash = await uploadScript(deps.store, prepared.section.script);
   const libraryBase = options.libraryBase ?? (known === null ? firstBaseOf(fields, files) : undefined);
@@ -214,9 +219,13 @@ export async function checkSection(
   deps: Pick<AcceptDeps, 'db' | 'sandbox'>,
   door: Door,
   files: SectionFiles,
+  options: { freeStyles?: boolean } = {},
 ): Promise<PrepareResult> {
   const fields = doorFields(door);
-  const prepared = await prepareInWorker({ prefix: fields.prefix, files }, deps.sandbox ?? DEFAULT_SANDBOX);
+  const prepared = await prepareInWorker(
+    { prefix: fields.prefix, files, ...(options.freeStyles === true ? { freeStyles: true } : {}) },
+    deps.sandbox ?? DEFAULT_SANDBOX,
+  );
   if (!prepared.ok) return prepared;
   const retired = await overlayRetiredProblems(deps.db, fields, prepared.section.manifest);
   if (retired.length > 0) return { ok: false, problems: retired };

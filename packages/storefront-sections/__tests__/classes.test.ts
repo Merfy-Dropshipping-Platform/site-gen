@@ -76,6 +76,32 @@ describe('потолок SDK: плакат, свои значения, слои,
   });
 });
 
+describe('свободный режим: произвольные значения Tailwind', () => {
+  const freeCheck = (classes: string): Promise<SectionProblem[]> =>
+    classProblems(`<div class="${classes}">x</div>`, NO_FIELDS, system, platformDictionary, true);
+
+  it.each([
+    'bg-[#f5efe6]',
+    'text-[#2a2521]',
+    'border-[#2e4a3b]',
+    'font-[Lora]',
+    'text-[clamp(2rem,6vw,4rem)]',
+    'shadow-[0_8px_24px_rgba(0,0,0,0.12)]',
+    'rounded-[28px]',
+    'grid-cols-[1fr_2fr]',
+    'md:bg-[#f0e7da]',
+    'p-4!',
+    'hover:bg-[#213729]',
+  ])('проходит: %s', async (classes) => {
+    expect(await freeCheck(classes)).toEqual([]);
+  });
+
+  it('неизвестный класс по-прежнему отказ', async () => {
+    const problems = await freeCheck('text-10xl');
+    expect(codes(problems)).toEqual(['class-unknown']);
+  });
+});
+
 describe('правила и подсказки (таблица design.md 4.1)', () => {
   it.each([
     ['text-10xl', 'class-unknown', ['text-10xl', 'text-9xl']],

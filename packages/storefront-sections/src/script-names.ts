@@ -22,6 +22,8 @@ export interface NameInput {
   facts: ScriptFacts | null;
   // script.ts или script.js; null — скрипта нет.
   scriptEntry: string | null;
+  // Свободный режим: произвольные значения Tailwind в toggleClass тоже допустимы.
+  freeStyles?: boolean;
 }
 
 export type NameRule = (input: NameInput) => SectionProblem[];
@@ -115,16 +117,18 @@ const actionUnknown: NameRule = (input) =>
 // собирает. Тот же вид — у classes в script_meta (script-meta.ts) и во входах сборки.
 export const SCRIPT_CLASS = /^[A-Za-z0-9_:/.-]{1,100}$/;
 
-const scriptClasses: NameRule = ({ facts, scriptEntry }) =>
-  (facts?.classes ?? [])
-    .filter((name) => !SCRIPT_CLASS.test(name))
-    .map((name) =>
-      problem(
-        'class-arbitrary',
-        scriptEntry ?? 'script.ts',
-        `класс «${name}» в toggleClass: только имя утилиты из словаря — буквы, цифры и - _ : / .`,
-      ),
-    );
+const scriptClasses: NameRule = ({ facts, scriptEntry, freeStyles }) =>
+  freeStyles === true
+    ? []
+    : (facts?.classes ?? [])
+        .filter((name) => !SCRIPT_CLASS.test(name))
+        .map((name) =>
+          problem(
+            'class-arbitrary',
+            scriptEntry ?? 'script.ts',
+            `класс «${name}» в toggleClass: только имя утилиты из словаря — буквы, цифры и - _ : / .`,
+          ),
+        );
 
 // ctx.theme['<имя>'] (блок 9 «Секций и SDK», часть 9б; design.md блока 9, п. 16): имя — из сквозных настроек темы
 // (NAMES.shared: поля панели с "shared": true). ctx.theme целиком и имя из выражения не сверяются.

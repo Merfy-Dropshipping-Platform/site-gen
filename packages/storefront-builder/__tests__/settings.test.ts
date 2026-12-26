@@ -42,6 +42,7 @@ describe('настройки', () => {
       analyticsTimeoutMs: 5_000,
       indexable: false,
       standPage: false,
+      freeStyles: false,
       indexNow: null,
       contour: 'dev',
       releasePauseMs: 0,
@@ -60,6 +61,11 @@ describe('настройки', () => {
       standPage: true,
       indexable: true,
     });
+  });
+
+  it('свободные Tailwind-значения — только по STOREFRONT_FREE_STYLES=true', () => {
+    expect(readSettings({ ...ENV, STOREFRONT_FREE_STYLES: 'true' }).freeStyles).toBe(true);
+    expect(readSettings({ ...ENV, STOREFRONT_FREE_STYLES: 'false' }).freeStyles).toBe(false);
   });
 
   it('нет STOREFRONT_UPLOAD_URL — settings-invalid с именем переменной (часть 15е, И4: запасного адреса нет)', () => {

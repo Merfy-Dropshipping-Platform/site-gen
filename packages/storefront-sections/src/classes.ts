@@ -188,7 +188,24 @@ function unknownMessage(name: string, system: ClassSystem): string {
 type RuleFinding = { code: 'class-unknown' | 'class-arbitrary' | 'class-dark' | 'class-theme-token'; message: string };
 
 // Проверка одного класса: сначала правила по тексту, потом Tailwind со словарём и классы платформы.
-export function classProblem(name: string, system: ClassSystem, dictionary: Dictionary): RuleFinding | undefined {
+// freeStyles (экспериментальный свободный режим): цвет/шрифт/тень/радиус и т.д. — любым значением Tailwind, если
+// Tailwind его собирает; отказ только у классов, которых Tailwind не знает.
+export function classProblem(
+  name: string,
+  system: ClassSystem,
+  dictionary: Dictionary,
+  freeStyles = false,
+): RuleFinding | undefined {
+  if (freeStyles) {
+    if (PLATFORM_CLASS.test(name)) return undefined;
+    if (allowedWithoutCss(dictionary).has(name)) return undefined;
+    if (name.startsWith('color-scheme-')) {
+      return { code: 'class-unknown', message: TEXT.unknown(name, ` ${name} ставит только платформа на обёртку`) };
+    }
+    const css = system.cssOf([name])[0];
+    if (css !== null) return undefined;
+    return { code: 'class-unknown', message: unknownMessage(name, system) };
+  }
   const byText = textProblem(name);
   if (byText !== undefined) return byText;
   if (PLATFORM_CLASS.test(name)) return undefined;
@@ -396,6 +413,7 @@ function inertFindingsOf(
   fields: ClassFields,
   system: ClassSystem,
   dictionary: Dictionary,
+  freeStyles = false,
 ): { at: number; code: 'class-inert'; message: string }[] {
   const fills = (utility: string): boolean => system.cssOf([utility])[0]?.includes('background-color') === true;
   return nodesOf(ast)
@@ -406,7 +424,7 @@ function inertFindingsOf(
       const classes = list
         .filter((attribute) => attribute.type === 'JSXAttribute' && CLASS_ATTRIBUTES.has(nameOf(attribute)))
         .flatMap((attribute) => attributeClasses(attribute, fields, []));
-      if (classes.some((item) => classProblem(item.name, system, dictionary) !== undefined)) return [];
+      if (classes.some((item) => classProblem(item.name, system, dictionary, freeStyles) !== undefined)) return [];
       const named = classes.map((item) => ({ ...item, utility: partsOf(item.name).utility }));
       return inertFindings(named, fills).map((item) => ({ ...item, code: 'class-inert' as const }));
     });
@@ -417,6 +435,7 @@ export async function classProblems(
   fields: ClassFields,
   system: ClassSystem,
   dictionary: Dictionary,
+  freeStyles = false,
 ): Promise<SectionProblem[]> {
   const { parse } = await import('@astrojs/compiler-rs');
   const { ast } = await Promise.resolve(parse(text));
@@ -425,7 +444,7 @@ export async function classProblems(
     .filter((node) => node.type === 'JSXAttribute' && CLASS_ATTRIBUTES.has(nameOf(node)))
     .flatMap((node) => attributeClasses(node, fields, dynamic));
   const classFindings = classes.flatMap((item) => {
-    const itemProblem = classProblem(item.name, system, dictionary);
+    const itemProblem = classProblem(item.name, system, dictionary, freeStyles);
     return itemProblem === undefined ? [] : [{ at: item.at, ...itemProblem }];
   });
   const dynamicFindings = dynamic.map((item) => ({
@@ -433,7 +452,7 @@ export async function classProblems(
     code: 'class-dynamic' as const,
     message: item.message,
   }));
-  return [...classFindings, ...dynamicFindings, ...inertFindingsOf(ast, fields, system, dictionary)]
+  return [...classFindings, ...dynamicFindings, ...inertFindingsOf(ast, fields, system, dictionary, freeStyles)]
     .sort((left, right) => left.at - right.at)
     .map((item) => problem(item.code, TEMPLATE_FILE, item.message, positionAt(text, item.at)));
 }

@@ -43,6 +43,8 @@ import { NO_TEMPLATE_OPTIONS, checkTemplate, templateOptionsOf, type TemplateChe
 export const prepareInputSchema = z.strictObject({
   prefix: sectionIdSchema,
   files: z.record(z.string(), z.string()),
+  // Свободный экспериментальный режим: разрешить произвольные значения Tailwind (цвета, шрифты, тени, радиусы).
+  freeStyles: z.boolean().optional(),
 });
 export type PrepareInput = z.infer<typeof prepareInputSchema>;
 
@@ -93,10 +95,17 @@ function namesOf(
   checked: TemplateCheck | null,
   script: Checked<BuiltScript> | null,
   scriptEntry: string | null,
+  freeStyles: boolean,
 ): SectionProblem[] {
   if (!manifest.ok) return [];
   const markup = checked?.markup ?? NO_MARKUP;
-  return nameProblems({ manifest: manifest.value, markup, facts: factsOf(script), scriptEntry });
+  return nameProblems({
+    manifest: manifest.value,
+    markup,
+    facts: factsOf(script),
+    scriptEntry,
+    ...(freeStyles ? { freeStyles: true } : {}),
+  });
 }
 
 interface Checks {
@@ -148,10 +157,11 @@ async function styleProblems(
   manifest: SectionManifest,
   files: SectionFiles,
   template: string,
+  freeStyles: boolean,
 ): Promise<SectionProblem[]> {
   const tokens = sectionTokensOf(manifest);
   const system = await classSystem(platformDictionary, sectionTailwindTheme(tokens));
-  const classes = await classProblems(template, classFieldsOf(manifest), system, platformDictionary);
+  const classes = await classProblems(template, classFieldsOf(manifest), system, platformDictionary, freeStyles);
   return [...tokenProblems(manifest, files[MANIFEST_FILE] ?? ''), ...classes];
 }
 
@@ -168,6 +178,7 @@ const defineOf = (manifest: SectionManifest): string => (manifest.kind === 'stor
 
 export async function prepareSection(input: PrepareInput): Promise<PrepareResult> {
   const { files } = input;
+  const freeStyles = input.freeStyles === true;
   // Больше пределов — сразу отказ: такие файлы не разбираем. Дальше проблемы собираются все разом.
   const limits = limitProblems(files);
   if (limits.length > 0) return refuse(limits);
@@ -179,7 +190,7 @@ export async function prepareSection(input: PrepareInput): Promise<PrepareResult
       ? null
       : checkTemplate(template, manifest.ok ? templateOptionsOf(manifest.value) : NO_TEMPLATE_OPTIONS),
     entry === null ? null : buildScript(files, entry, manifest.ok ? defineOf(manifest.value) : null),
-    manifest.ok && template !== undefined ? styleProblems(manifest.value, files, template) : [],
+    manifest.ok && template !== undefined ? styleProblems(manifest.value, files, template, freeStyles) : [],
     // Вкус: кнопки 44 px, прокрутка вбок, движение (taste-check.ts), код шаблона (taste-code.ts); состав: authoring-check.ts.
     manifest.ok ? tasteProblems(files) : [],
     authoringProblems(files),
@@ -189,7 +200,7 @@ export async function prepareSection(input: PrepareInput): Promise<PrepareResult
     ...manifestProblems(manifest, files),
     ...(checked?.problems ?? []),
     ...problemsOf(script),
-    ...namesOf(manifest, checked, script, entry),
+    ...namesOf(manifest, checked, script, entry, freeStyles),
     ...styles,
     ...taste,
     ...(manifest.ok ? sectionRuleProblems(manifest.value, input.prefix, template) : []),

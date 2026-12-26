@@ -403,10 +403,13 @@ export interface SectionToolsBase {
   log: Log;
   // Пакет storefront-sections в образе: оттуда читается текущая версия библиотечной секции (библиотека — папки пакета).
   libraryDir: string;
+  // Свободный экспериментальный режим: разрешить произвольные значения Tailwind в секциях магазина.
+  freeStyles?: boolean;
 }
 
 // Зависимости из сборщика: та же база, хранилище и песочница, что у сборки.
 export function sectionToolsDeps(base: SectionToolsBase): SectionToolsDeps {
+  const free = base.freeStyles === true ? { freeStyles: true } : {};
   return {
     shop: async (rawShop) => {
       const shop = z.uuid().safeParse(rawShop);
@@ -415,8 +418,9 @@ export function sectionToolsDeps(base: SectionToolsBase): SectionToolsDeps {
       return rows.length === 0 ? null : shop.data;
     },
     open: () => base.open,
-    check: (door, files) => checkSection({ db: base.db }, door, files),
-    accept: (door, files, options) => acceptSection({ db: base.db, store: base.store }, door, files, options),
+    check: (door, files) => checkSection({ db: base.db }, door, files, free),
+    accept: (door, files, options) =>
+      acceptSection({ db: base.db, store: base.store }, door, files, { ...options, ...free }),
     update: {
       offer: (shopId, name) => updateOfferOf(base.db, shopId, name),
       basedOn: (shopId, files, basedOn) => basedOnProblem(base.db, shopId, files, basedOn),

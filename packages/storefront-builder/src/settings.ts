@@ -46,6 +46,9 @@ const envSchema = z.object({
   // Страница стенда /theme-stand в сборке магазина (шаг 7 блока 9: эталон стенда на dev по адресу магазина). С поиском
   // тоже можно: у стенда noindex, карта сайта его не берёт (storefront-storage, sitemap.ts).
   STOREFRONT_STAND_PAGE: z.enum(['true', 'false']).default('false'),
+  // Экспериментальный свободный режим: секции магазина могут использовать произвольные значения Tailwind (цвета,
+  // шрифты, тени, радиусы). По умолчанию выключен — обычные проверки классов не меняются.
+  STOREFRONT_FREE_STYLES: z.enum(['true', 'false']).default('false'),
   // IndexNow (design.md, раздел 4): ключ — тот же, что у раздачи (блок 5); нет ключа — уведомлений нет.
   INDEXNOW_KEY: z.string().min(8).optional(),
   INDEXNOW_URL: z.url().default(INDEXNOW_URL),
@@ -92,6 +95,7 @@ export interface Settings {
   analyticsTimeoutMs: number;
   indexable: boolean;
   standPage: boolean;
+  freeStyles: boolean;
   indexNow: { key: string; endpoint: string } | null;
   contour: 'dev' | 'prod';
   releasePauseMs: number;
@@ -161,6 +165,7 @@ export function readSettings(env: NodeJS.ProcessEnv): Settings {
     productTimeoutMs: value.PRODUCT_TIMEOUT_MS,
     indexable: value.STOREFRONT_INDEXABLE === 'true',
     standPage: value.STOREFRONT_STAND_PAGE === 'true',
+    freeStyles: value.STOREFRONT_FREE_STYLES === 'true',
     indexNow: value.INDEXNOW_KEY === undefined ? null : { key: value.INDEXNOW_KEY, endpoint: value.INDEXNOW_URL },
     contour: value.STOREFRONT_CONTOUR,
     releasePauseMs: value.RELEASE_PAUSE_MS,

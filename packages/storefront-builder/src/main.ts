@@ -255,6 +255,7 @@ const drawDeps = {
     preview: signalPreview,
     log,
     libraryDir: join(ROOT, 'packages/storefront-sections'),
+    freeStyles: settings.freeStyles,
   }),
   docs: await loadSdkDocs(ROOT, settings.apiUrl, log),
 };

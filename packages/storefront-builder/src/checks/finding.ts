@@ -53,10 +53,8 @@ export const FIX_BY_CHECK: Record<string, CheckFix> = {
   'text-small': 'ask',
 };
 
-// Старая форма находки (`LookFinding`): код проверки вёрстки — по таблице выше, остальное — по источнику. Детектор
-// Impeccable ловит приёмы дизайна (градиентный текст, боковая рамка): любая правка меняет вид, поэтому все его коды `ask`.
-const FIX_BY_LOOK_SOURCE: Record<'impeccable' | 'layout', CheckFix> = {
-  impeccable: 'ask',
+// Старая форма находки (`LookFinding`): код проверки вёрстки — по таблице выше, остальное — по источнику.
+const FIX_BY_LOOK_SOURCE: Record<'layout', CheckFix> = {
   layout: 'ask',
 };
 
@@ -64,7 +62,7 @@ const FIX_BY_LOOK_SOURCE: Record<'impeccable' | 'layout', CheckFix> = {
 export const fixOf = (place: CheckPlace, rule: string): CheckFix => FIX_BY_CHECK[rule] ?? FIX_BY_PLACE[place];
 
 // Кто чинит находку старой формы: код проверки, иначе источник.
-export const lookFixOf = (source: 'impeccable' | 'layout', code: string): CheckFix =>
+export const lookFixOf = (source: 'layout', code: string): CheckFix =>
   FIX_BY_CHECK[code] ?? FIX_BY_LOOK_SOURCE[source];
 
 // Кто чинит находку в секции платформы (19.11, 21.11): платформенная — библиотечная секция, которую в магазине не
@@ -146,7 +144,7 @@ export function onPlatformSections(findings: readonly CheckFinding[], platform: 
 }
 
 // То же правило для находок старой формы (`LookFinding`): вёрстка в секции платформы — дело платформы. Находки без
-// секции (детектор Impeccable) остаются как есть: правило не к чему применить.
+// секции остаются как есть: правило не к чему применить.
 export function lookOnPlatformSections<T extends { section: string | null; fix: CheckFix }>(
   findings: readonly T[],
   platform: ReadonlySet<string>,

@@ -8,7 +8,6 @@ import {
   MARKS_OVERRUN_MS,
   MIN_BUDGET_MS,
   MIN_LIGHTHOUSE_MS,
-  SECTION_DETECTOR_TIMEOUT_MS,
   SECTION_LIGHTHOUSE_TIMEOUT_MS,
   SECTION_MARKS_TIMEOUT_MS,
   SECTION_SEMANTIC_TIMEOUT_MS,
@@ -59,9 +58,8 @@ const errorOf = (reply: LookReply) => (reply.ok ? null : reply.error);
 
 describe('снимок черновика · успех', () => {
   it('both — телефон первым: превью от sites, картинки base64, факты, находки с устройством', async () => {
-    const findings = [{ rule: 'gradient-text', name: 'Gradient text', detail: 'h1' }];
     const { deps, fake, fetch } = setup({
-      mobile: { pageHeight: 844 * 3, shotBytes: 600, findings },
+      mobile: { pageHeight: 844 * 3, shotBytes: 600 },
       desktop: { pageHeight: 900, shotBytes: 1_200 },
     });
 
@@ -77,21 +75,8 @@ describe('снимок черновика · успех', () => {
     ]);
     expect(snapshot.devices.map((entry) => Buffer.from(entry.images[0] ?? '', 'base64').length)).toEqual([600, 1_200]);
     expect(snapshot.devices[1]?.viewport).toEqual({ width: 1440, height: 900 });
-    expect(snapshot.detector).toEqual({ ok: true });
-    expect(snapshot.findings).toEqual([
-      {
-        source: 'impeccable',
-        code: 'gradient-text',
-        name: 'Gradient text',
-        text: 'h1',
-        fix: 'ask',
-        device: 'mobile',
-        section: null,
-        clip: null,
-        image: null,
-      },
-    ]);
     expect(snapshot.layout).toEqual({ ok: true });
+    expect(snapshot.findings).toEqual([]);
     expect(snapshot).toMatchObject({ v: 1, siteId: SITE, page: 'home', full: false });
     expect(fake.state.closed).toBe(1);
   });
@@ -118,15 +103,7 @@ describe('снимок черновика · успех', () => {
     expect(snapshot.devices[0]?.facts.consoleErrors[0]).toHaveLength(500);
   });
 
-  it('детектор упал — снимки есть, причина в ответе', async () => {
-    const { deps } = setup({ mobile: { detectError: new Error('WASM не загрузился\nстек') } });
 
-    const snapshot = snapshotOf(await runLookJob(deps, job({ devices: 'mobile' })));
-
-    expect(snapshot.detector).toEqual({ ok: false, reason: 'WASM не загрузился' });
-    expect(snapshot.findings).toEqual([]);
-    expect(snapshot.devices[0]?.images).toHaveLength(1);
-  });
 });
 
 const layoutFinding = (code: LayoutFinding['code'], mark: number, section = 'hero-1'): LayoutFinding => ({
@@ -228,8 +205,6 @@ describe('снимок черновика · одна секция', () => {
     const { deps, fake } = setup({
       mobile: {
         pageHeight: 844 * 6,
-        findings: [{ rule: 'page-only', name: 'Page only', detail: 'вся страница' }],
-        sectionFindings: { 'hero-1': [{ rule: 'gradient-text', name: 'Gradient text', detail: 'h1' }] },
         layout: [layoutFinding('tap-small', 0, 'hero-1')],
         section: { place: { x: 0, y: 900, width: 390, height: 700, fullHeight: 700, pinned: false }, bytes: 900 },
       },
@@ -243,14 +218,11 @@ describe('снимок черновика · одна секция', () => {
     expect(snapshot.devices[0]?.images.map((image) => Buffer.from(image, 'base64').length)).toEqual([900]);
     expect(snapshot.devices[0]?.screens).toEqual({ total: 1, shown: 1 });
     expect(snapshot.devices[0]?.cut).toEqual({ height: 700, shown: 700, pinned: false });
-    // Экраны страницы не снимались; детектор запущен с id секции — находки страницы целиком в ответ не попали.
+    // Экраны страницы не снимались; находки — только проверки вёрстки этой секции.
     expect(fake.calls).toEqual([]);
-    expect(snapshot.detector).toEqual({ ok: true });
     expect(snapshot.findings.map((finding) => [finding.source, finding.code, finding.section])).toEqual([
-      ['impeccable', 'gradient-text', null],
       ['layout', 'tap-small', 'hero-1'],
     ]);
-    expect(fake.sectionCalls.detect).toEqual([{ device: 'mobile', section: 'hero-1' }]);
     expect(fake.sectionCalls.layout).toEqual([{ device: 'mobile', section: 'hero-1' }]);
     expect(fake.sectionCalls.shot).toEqual([{ device: 'mobile', section: 'hero-1', quality: 80 }]);
   });
@@ -344,143 +316,6 @@ describe('снимок черновика · одна секция', () => {
     await broker.deliver({ exchange: '', body: job({ devices: 'mobile', section: 'hero-1' }) });
 
     expect(log).toHaveBeenCalledWith('look-done', expect.objectContaining({ section: 'hero-1', images: 1 }));
-  });
-});
-
-describe('снимок черновика · детектор в снимке секции', () => {
-  const gradient = { rule: 'gradient-text', name: 'Gradient text', detail: 'background-clip: text + gradient' };
-  const sideTab = { rule: 'side-tab', name: 'Side-tab accent border', detail: 'border-left: 6px' };
-  // Даёт заданию дойти до ожидания детектора (таймеры подменены, а setImmediate — настоящий), потом двигает часы.
-  const pass = async (ms: number) => {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await vi.advanceTimersByTimeAsync(ms);
-  };
-
-  it('находки только своей секции, в форме находок страницы; детектор зовётся один раз', async () => {
-    const { deps, fake } = setup({
-      mobile: {
-        findings: [gradient, sideTab],
-        sectionFindings: { 'hero-1': [gradient], 'cards-2': [sideTab] },
-      },
-    });
-
-    const hero = snapshotOf(await runLookJob(deps, job({ devices: 'mobile', section: 'hero-1' })));
-    const cards = snapshotOf(await runLookJob(deps, job({ devices: 'mobile', section: 'cards-2' })));
-    const empty = snapshotOf(await runLookJob(deps, job({ devices: 'mobile', section: 'footer-3' })));
-
-    const asPage = (rule: string, name: string, text: string) => ({
-      source: 'impeccable',
-      code: rule,
-      name,
-      text,
-      fix: 'ask',
-      device: 'mobile',
-      section: null,
-      clip: null,
-      image: null,
-    });
-    expect(hero.detector).toEqual({ ok: true });
-    expect(hero.findings).toEqual([asPage('gradient-text', 'Gradient text', 'background-clip: text + gradient')]);
-    expect(cards.findings).toEqual([asPage('side-tab', 'Side-tab accent border', 'border-left: 6px')]);
-    expect(empty.detector).toEqual({ ok: true });
-    expect(empty.findings).toEqual([]);
-    expect(fake.sectionCalls.detect.map((call) => call.section)).toEqual(['hero-1', 'cards-2', 'footer-3']);
-  });
-
-  it('два устройства: детектор на первом, где секцию видно; находки детектора идут перед проверками вёрстки', async () => {
-    const { deps, fake } = setup({
-      mobile: { section: { place: null } },
-      desktop: {
-        sectionFindings: { 'menu-1': [gradient] },
-        layout: [layoutFinding('overlap', 0, 'menu-1')],
-      },
-    });
-
-    const snapshot = snapshotOf(await runLookJob(deps, job({ section: 'menu-1' })));
-
-    expect(fake.sectionCalls.detect).toEqual([{ device: 'desktop', section: 'menu-1' }]);
-    expect(snapshot.findings.map((finding) => [finding.source, finding.code, finding.device])).toEqual([
-      ['impeccable', 'gradient-text', 'desktop'],
-      ['layout', 'overlap', 'desktop'],
-    ]);
-  });
-
-  it('детектор упал — первая строка ошибки в причине, снимок секции и проверки вёрстки на месте', async () => {
-    const { deps, fake } = setup({
-      mobile: {
-        detectError: new Error('WASM не загрузился\nстек'),
-        layout: [layoutFinding('tap-small', 0, 'hero-1')],
-      },
-    });
-
-    const snapshot = snapshotOf(await runLookJob(deps, job({ devices: 'mobile', section: 'hero-1' })));
-
-    expect(snapshot.detector).toEqual({ ok: false, reason: 'WASM не загрузился' });
-    expect(snapshot.layout).toEqual({ ok: true });
-    expect(snapshot.findings.map((finding) => finding.source)).toEqual(['layout']);
-    expect(snapshot.devices[0]?.images).toHaveLength(1);
-    expect(fake.state.closed).toBe(1);
-  });
-
-  it('детектор не уложился в предел — «не успел за 3 с», остальное отдаётся как раньше', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      const { deps, fake } = setup({
-        mobile: { detectHangs: true, layout: [layoutFinding('tap-small', 0, 'hero-1')] },
-      });
-
-      const running = runLookJob(deps, job({ devices: 'mobile', section: 'hero-1' }));
-      await pass(SECTION_DETECTOR_TIMEOUT_MS);
-      const snapshot = snapshotOf(await running);
-
-      expect(SECTION_DETECTOR_TIMEOUT_MS).toBe(3_000);
-      expect(snapshot.detector).toEqual({ ok: false, reason: 'не успел за 3 с' });
-      expect(snapshot.findings.map((finding) => finding.source)).toEqual(['layout']);
-      expect(snapshot.devices[0]?.images).toHaveLength(1);
-      expect(fake.state.closed).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('до срока задания мало времени — предел короче, а при остатке меньше запаса детектор не зовётся', async () => {
-    // Часы после открытия страницы: до срока 2 с (предел 0,5 с) и 1 с (детектор не запускается).
-    const withClock = (left: number) => {
-      const made = setup({ mobile: { detectHangs: true } });
-      const open = made.deps.renderer.open.bind(made.deps.renderer);
-      made.deps.renderer = {
-        open: async (input) => {
-          const rendered = await open(input);
-          made.deps.now = () => NOW + 55_000 - left;
-          return rendered;
-        },
-      };
-      return made;
-    };
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      const short = withClock(2_000);
-      const running = runLookJob(short.deps, job({ devices: 'mobile', section: 'hero-1' }));
-      await pass(500);
-      expect(snapshotOf(await running).detector).toEqual({ ok: false, reason: 'не успел за 0.5 с' });
-
-      const none = withClock(1_000);
-      const skipped = snapshotOf(await runLookJob(none.deps, job({ devices: 'mobile', section: 'hero-1' })));
-      expect(skipped.detector).toEqual({ ok: false, reason: 'не успел: срок снимка почти вышел' });
-      expect(none.fake.sectionCalls.detect).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('снимок страницы без секции: детектор без id секции, предела нет', async () => {
-    const { deps, fake } = setup({ mobile: { findings: [gradient], sectionFindings: { 'hero-1': [sideTab] } } });
-
-    const snapshot = snapshotOf(await runLookJob(deps, job({ devices: 'mobile' })));
-
-    expect(fake.sectionCalls.detect).toEqual([{ device: 'mobile', section: undefined }]);
-    expect(snapshot.findings.map((finding) => finding.code)).toEqual(['gradient-text']);
   });
 });
 
@@ -858,7 +693,7 @@ describe('снимок черновика · проверки мест html и b
     expect(found).toEqual(['hero-1:silent', 'faq-1:platform']);
   });
 
-  it('кто чинит находки вёрстки: в секции платформы — platform; в изменённой и своей — ask; Impeccable без секции — ask', async () => {
+  it('кто чинит находки вёрстки: в секции платформы — platform; в изменённой и своей — ask', async () => {
     const tag = `<script type="application/json" id="merfy-look-sample">${JSON.stringify({ v: 1, platform: ['faq-1'] })}</script>`;
     const page = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Магазин</title></head><body>
       <merfy-section data-section-id="hero-1" data-role="cart"><h1>Шарфы</h1></merfy-section>

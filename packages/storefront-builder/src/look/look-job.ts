@@ -5,7 +5,7 @@ import type { Broker } from '../broker';
 import { lighthouseFindings } from '../checks/browser/lighthouse';
 import { semanticBrowser } from '../checks/browser/semantic';
 import { vitalsCheck } from '../checks/browser/vitals';
-import { inSections, lookFixOf, lookOnPlatformSections, onPlatformSections, type CheckReport } from '../checks/finding';
+import { inSections, lookOnPlatformSections, onPlatformSections, type CheckReport } from '../checks/finding';
 import { platformSections } from '../checks/html/platform';
 import { semanticHtml } from '../checks/html/semantic';
 import { errorText } from '../errors';
@@ -31,7 +31,7 @@ import {
 } from './look-types';
 
 // Снимок черновика (задание проверяющего процесса, 28.10): страница черновика магазина картинками, фактами и находками
-// детектора. Зовёт шлюз (`POST /api/sites/:id/look`) вызовом RPC в формате ClientProxy Nest: сообщение
+// проверок вёрстки. Зовёт шлюз (`POST /api/sites/:id/look`) вызовом RPC в формате ClientProxy Nest: сообщение
 // { pattern: 'storefront.look', data, id } в очередь storefront_looks, ответ — { err, response, isDisposed, id } на адрес
 // ответа с тем же correlationId. HTML берётся тем же путём, что превью конструктора: GET sites
 // /api/sites/:id/preview?page= (развилка «новая тема или нынешние» — в sites, StandPreviewMiddleware). Контракт целиком —
@@ -45,12 +45,8 @@ export const MIN_BUDGET_MS = 5_000;
 // Сообщения консоли в ответе: первые и не длиннее предела — ответ идёт через брокер.
 const MAX_CONSOLE_ERRORS = 50;
 const MAX_CONSOLE_LENGTH = 500;
-// Предел времени детектора в снимке одной секции: шлюз ждёт такой снимок 15 с, merfy-mcp — 16 с, а сам снимок секции идёт
-// около 2 с. Замер детектора на главной nova — в README пакета, «Снимок черновика»; предел — с запасом. Не успел — снимок
-// и проверки вёрстки отдаются без находок детектора. В снимке страницы предела нет: там срок всего задания.
-export const SECTION_DETECTOR_TIMEOUT_MS = 3_000;
-// До срока задания детектор секции оставляет не меньше этого: ответ шлюз должен успеть принять.
-const DETECTOR_DEADLINE_MARGIN_MS = 1_500;
+// Запас до срока задания, чтобы ответ шлюз успел принять.
+const DEADLINE_MARGIN_MS = 1_500;
 // Предел проверки меток: в снимке секции — как у детектора, в снимке страницы меток больше. Не успела — ответ без неё:
 // молчание проверки не красное.
 export const SECTION_MARKS_TIMEOUT_MS = 3_000;
@@ -143,10 +139,9 @@ export interface LookSnapshot {
   record: { type: string; asked: string; found: boolean; title: string | null } | null;
   cart: { lines: number } | null;
   devices: LookDeviceShots[];
-  detector: { ok: true } | { ok: false; reason: string };
   // Проверки вёрстки (`look-layout.ts`): отказ одного устройства не мешает остальным, причина — сюда.
   layout: { ok: true } | { ok: false; reason: string };
-  // Сначала находки детектора, потом проверок вёрстки (телефон первым).
+  // Находки проверок вёрстки (телефон первым).
   findings: LookFinding[];
   // Находки мест проверок (`src/checks/`) в общем виде: семантика по HTML и в странице, Web Vitals загрузки, Lighthouse
   // по вкладке. Только секций из `sections` задания (нет — секции снимка; снимок страницы — все). Проверка не
@@ -216,13 +211,13 @@ async function readPreview(deps: LookDeps, job: LookJob, budgetMs: number): Prom
   return { ok: true, html: await response.text() };
 }
 
-class DetectorLate extends Error {}
+class WorkLate extends Error {}
 
-// Работа, которой отведено `ms`: дальше — `DetectorLate`. Саму работу это не прерывает (она закончится вместе со страницей).
+// Работа, которой отведено `ms`: дальше — `WorkLate`. Саму работу это не прерывает (она закончится вместе со страницей).
 async function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new DetectorLate()), ms);
+    timer = setTimeout(() => reject(new WorkLate()), ms);
   });
   try {
     return await Promise.race([work, late]);
@@ -232,36 +227,6 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 
 const secondsText = (ms: number): string => String(Math.round(ms / 100) / 10);
-
-// Детектор не должен ронять снимки: его отказ идёт в ответ причиной. С `section` — только находки внутри секции и
-// не дольше `limitMs`.
-async function detectOn(
-  session: PageSession,
-  section?: string,
-  limitMs?: number,
-): Promise<{ detector: LookSnapshot['detector']; findings: LookFinding[] }> {
-  try {
-    const running = session.detect(section);
-    const found = limitMs === undefined ? await running : await within(running, limitMs);
-    const findings = found.map((finding) => ({
-      source: 'impeccable' as const,
-      code: finding.rule,
-      name: finding.name,
-      text: finding.detail,
-      fix: lookFixOf('impeccable', finding.rule),
-      device: session.device,
-      section: null,
-      clip: null,
-      image: null,
-    }));
-    return { detector: { ok: true }, findings };
-  } catch (error) {
-    if (error instanceof LookError) throw error;
-    const reason =
-      error instanceof DetectorLate ? `не успел за ${secondsText(limitMs ?? 0)} с` : firstLine(errorText(error));
-    return { detector: { ok: false, reason }, findings: [] };
-  }
-}
 
 // Метки на каждом устройстве по очереди, последними: клики меняют страницу. Срок снимка вышел — отвечает отрисовщик.
 async function marksOn(sessions: PageSession[], limitMs: number, section?: string): Promise<LookSnapshot['marks']> {
@@ -276,7 +241,7 @@ async function marksOn(sessions: PageSession[], limitMs: number, section?: strin
   } catch (error) {
     if (error instanceof LookError) throw error;
     const reason =
-      error instanceof DetectorLate ? `не успел за ${secondsText(limitMs)} с` : firstLine(errorText(error));
+      error instanceof WorkLate ? `не успел за ${secondsText(limitMs)} с` : firstLine(errorText(error));
     return { ok: false, reason };
   }
 }
@@ -347,7 +312,7 @@ async function browserCheck(
     return { ...parse(await within(work(), limitMs)), failed: [] };
   } catch (error) {
     if (error instanceof LookError) throw error;
-    return refused(error instanceof DetectorLate ? `не успел за ${secondsText(limitMs)} с` : checkFailure(error));
+    return refused(error instanceof WorkLate ? `не успел за ${secondsText(limitMs)} с` : checkFailure(error));
   }
 }
 
@@ -438,7 +403,7 @@ const headOf = (
 
 // Предел Lighthouse: свой, но не больше того, что остаётся до срока за вычетом проверки меток и запаса на ответ.
 const lighthouseRoom = (job: LookJob, now: () => number, own: number, marks: number): number =>
-  Math.min(own, job.deadline - now() - DETECTOR_DEADLINE_MARGIN_MS - marks - MARKS_OVERRUN_MS);
+  Math.min(own, job.deadline - now() - DEADLINE_MARGIN_MS - marks - MARKS_OVERRUN_MS);
 
 // Пределы проверок в открытой странице: в снимке страницы — свои; в снимке секции — ещё и не дальше срока шлюза.
 const pageLimits = (job: LookJob, now: () => number): BrowserLimits => ({
@@ -448,7 +413,7 @@ const pageLimits = (job: LookJob, now: () => number): BrowserLimits => ({
 });
 
 function sectionLimits(job: LookJob, now: () => number): BrowserLimits {
-  const left = job.deadline - now() - DETECTOR_DEADLINE_MARGIN_MS;
+  const left = job.deadline - now() - DEADLINE_MARGIN_MS;
   return {
     semantic: Math.min(SECTION_SEMANTIC_TIMEOUT_MS, left),
     vitals: Math.min(VITALS_TIMEOUT_MS, left),
@@ -456,7 +421,7 @@ function sectionLimits(job: LookJob, now: () => number): BrowserLimits {
   };
 }
 
-// Снимок страницы: экраны, детектор дизайна и проверки вёрстки.
+// Снимок страницы: экраны и проверки вёрстки.
 async function pageSnapshot(
   sessions: PageSession[],
   first: PageSession,
@@ -470,7 +435,6 @@ async function pageSnapshot(
   const checks = await runLayoutChecks(sessions, undefined, job.clips !== false);
   const reserve = job.motion === true ? MOTION_RESERVE_BYTES : 0;
   const shots = await fitShots(sessions, job.full, BUDGET_BYTES - checks.clipBytes - reserve);
-  const { detector, findings } = await detectOn(first);
   const devices = sessions.map((session, index) =>
     deviceShots(session, shots[index] ?? { device: session.device, total: 1, shots: [] }),
   );
@@ -480,9 +444,8 @@ async function pageSnapshot(
   return {
     ...headOf(job, sample, null),
     devices,
-    detector,
     layout: checks.status,
-    findings: [...findings, ...lookOnPlatformSections(checks.findings, platformSections(html))],
+    findings: lookOnPlatformSections(checks.findings, platformSections(html)),
     checks: report,
     marks,
     ...(motion === undefined ? {} : { motion }),
@@ -507,23 +470,7 @@ async function motionOn(
   return captureMotion(session, motionBudget(clipBytes + screens));
 }
 
-// Детектор в снимке секции (после снимков и проверок): тот же, что у страницы, на первом устройстве, где секцию видно, —
-// находки только внутри неё (`look-page.ts`, `DETECT_IN_SECTION_BODY`), в пределе времени. Секции не видно нигде
-// (на всех устройствах скрыта) сюда не доходят: `locateSection` уже ответил отказом.
-async function detectInSection(
-  sessions: PageSession[],
-  places: Array<SectionPlace | null>,
-  section: string,
-  room: number,
-): ReturnType<typeof detectOn> {
-  const session = sessions.find((_, index) => places[index] != null);
-  if (session === undefined) return { detector: { ok: false, reason: 'секции не видно' }, findings: [] };
-  const limit = Math.min(SECTION_DETECTOR_TIMEOUT_MS, room - DETECTOR_DEADLINE_MARGIN_MS);
-  if (limit <= 0) return { detector: { ok: false, reason: 'не успел: срок снимка почти вышел' }, findings: [] };
-  return detectOn(session, section, limit);
-}
-
-// Снимок одной секции: её вырезка, находки вёрстки в ней и находки детектора дизайна по её элементам.
+// Снимок одной секции: её вырезка и находки вёрстки в ней.
 async function sectionSnapshot(
   sessions: PageSession[],
   job: LookJob,
@@ -535,18 +482,16 @@ async function sectionSnapshot(
   const places = await locateSection(sessions, section);
   const checks = await runLayoutChecks(sessions, section, job.clips !== false);
   const { shots } = await shootSections(sessions, places, section, BUDGET_BYTES - checks.clipBytes);
-  const { detector, findings } = await detectInSection(sessions, places, section, job.deadline - now());
   const devices = sessions.map((session, index) => sectionShots(session, places[index] ?? null, shots[index] ?? null));
   const seen = sessions.filter((_, index) => places[index] != null);
   const report = await checksOn(html, seen[0], job.sections ?? [section], sectionLimits(job, now));
-  const room = job.deadline - now() - DETECTOR_DEADLINE_MARGIN_MS - MARKS_OVERRUN_MS;
+  const room = job.deadline - now() - DEADLINE_MARGIN_MS - MARKS_OVERRUN_MS;
   const marks = await marksOn(seen, Math.min(SECTION_MARKS_TIMEOUT_MS, room), section);
   return {
     ...headOf(job, sample, section),
     devices,
-    detector,
     layout: checks.status,
-    findings: [...findings, ...lookOnPlatformSections(checks.findings, platformSections(html))],
+    findings: lookOnPlatformSections(checks.findings, platformSections(html)),
     checks: report,
     marks,
   };

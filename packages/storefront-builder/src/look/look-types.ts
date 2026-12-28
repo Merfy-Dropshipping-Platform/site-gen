@@ -9,7 +9,7 @@ export interface Viewport {
   height: number;
 }
 
-// Размеры экранов из задачи Т1 (IMPECCABLE.md, 28.10): телефон 390×844, компьютер 1440×900.
+// Размеры экранов из задачи Т1 (28.10): телефон 390×844, компьютер 1440×900.
 export const VIEWPORTS: Record<LookDevice, Viewport> = {
   mobile: { width: 390, height: 844 },
   desktop: { width: 1440, height: 900 },
@@ -25,14 +25,6 @@ export interface PageFacts {
   consoleErrors: string[];
   // Ширина содержимого больше ширины экрана: страница прокручивается вбок.
   sideScroll: boolean;
-}
-
-// Одна находка детектора Impeccable, как её отдаёт страница.
-export interface DetectorFinding {
-  // Правило детектора (`gradient-text`).
-  rule: string;
-  name: string;
-  detail: string;
 }
 
 // Место на снимке: прямоугольник в пикселях страницы (от левого верхнего угла документа).
@@ -77,13 +69,12 @@ export interface LayoutFinding {
   fixed: boolean;
 }
 
-// Находка в ответе снимка. Источники: детектор Impeccable (`section`, `clip` и `image` у него null) и проверки вёрстки
-// (`layout`). `section` — id экземпляра секции на странице (`data-section-id`, как в `merfy_pages · outline`), `clip` —
-// прямоугольник места в пикселях страницы, `image` — вырезка этого места, JPEG в base64 (есть не у каждой находки: не
-// больше `MAX_CLIPS` на ответ). `fix` — кто чинит (этап 5, 21.11): по коду проверки и источнику, `lookFixOf` в
-// `checks/finding.ts`; вид меняет любая правка, поэтому сейчас у всех `ask`.
+// Находка в ответе снимка — проверка вёрстки (`layout`). `section` — id экземпляра секции на странице
+// (`data-section-id`, как в `merfy_pages · outline`), `clip` — прямоугольник места в пикселях страницы, `image` —
+// вырезка этого места, JPEG в base64 (есть не у каждой находки: не больше `MAX_CLIPS` на ответ). `fix` — кто чинит
+// (этап 5, 21.11): по коду проверки, `lookFixOf` в `checks/finding.ts`; вид меняет любая правка, поэтому у всех `ask`.
 export interface LookFinding {
-  source: 'impeccable' | 'layout';
+  source: 'layout';
   code: string;
   name: string;
   text: string;
@@ -162,9 +153,6 @@ export interface PageSession {
   facts: PageFacts;
   // JPEG экрана с номером `index` (с нуля): страница прокручивается на `index` высот экрана.
   shoot(index: number, quality: number): Promise<Uint8Array>;
-  // Детектор Impeccable на отрисованной странице. Вызывается после снимков. С `section` (id экземпляра секции) — только
-  // находки по элементам внутри этой секции; находки уровня страницы в них не входят.
-  detect(section?: string): Promise<DetectorFinding[]>;
   // Проверки вёрстки на отрисованной странице (`look-layout.ts`). Ничего на странице не меняют. С `section` —
   // только то, что лежит в секции с этим id экземпляра (`data-section-id`): отбор до пределов «до N на код».
   layout(section?: string): Promise<LayoutFinding[]>;

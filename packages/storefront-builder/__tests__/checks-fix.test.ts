@@ -128,20 +128,15 @@ describe('fix по коду проверки (FIX_BY_CHECK)', () => {
 });
 
 describe('fix у находок старой формы', () => {
-  it('вёрстка — ask по коду, детектор Impeccable — ask по источнику, любой его код', () => {
+  it('вёрстка — ask по коду', () => {
     expect(LAYOUT_CODES.map((code) => lookFixOf('layout', code))).toEqual(LAYOUT_CODES.map(() => 'ask'));
-    expect(['gradient-text', 'side-tab', 'неизвестный-код'].map((code) => lookFixOf('impeccable', code))).toEqual([
-      'ask',
-      'ask',
-      'ask',
-    ]);
   });
 });
 
 describe('fix у находок старой формы в секциях платформы', () => {
   const old = (section: string | null) => ({ section, fix: 'ask' as CheckFix });
 
-  it('вёрстка в секции платформы — platform; в своей — ask; без секции (Impeccable) — ask', () => {
+  it('вёрстка в секции платформы — platform; в своей — ask; без секции — ask', () => {
     const found = lookOnPlatformSections([old('faq-1'), old('hero-1'), old(null)], new Set(['faq-1']));
     expect(found.map((finding) => finding.fix)).toEqual(['platform', 'ask', 'ask']);
   });

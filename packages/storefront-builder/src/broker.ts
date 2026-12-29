@@ -16,6 +16,7 @@ import { AUDITS_QUEUE, AUDIT_RESULTS_QUEUE, type AuditJob, type AuditResult } fr
 import { AUDIT_EXCHANGE, type AuditRegressed } from './audit/regressed';
 import { PREVIEW_EXCHANGE, type PreviewSignal } from './preview';
 import { DESIGNS_QUEUE } from './design/design-queue';
+import { DETECTS_QUEUE } from './detect/detect-queue';
 import { LOOKS_QUEUE } from './look/look-queue';
 import { CHECKS_QUEUE, CHECK_RESULTS_QUEUE, type CheckJob, type CheckResult } from './release/checks';
 
@@ -99,6 +100,8 @@ export async function declareTopology(channel: ConfirmChannel): Promise<void> {
   // Снимки черновика (28.10): объявляют только сборщик и проверяющий процесс; шлюз очередь не объявляет, а проверяет
   // (checkQueue), поэтому аргументов, которые пришлось бы держать одинаковыми с ним, нет.
   await channel.assertQueue(LOOKS_QUEUE, { durable: true });
+  // Детектор анти-паттернов Impeccable — отдельная очередь, не часть снимка.
+  await channel.assertQueue(DETECTS_QUEUE, { durable: true });
   // «Дизайн по ссылке» (21.11): так же — шлюз очередь только проверяет.
   await channel.assertQueue(DESIGNS_QUEUE, { durable: true });
   await channel.assertQueue(AUDITS_QUEUE, { durable: true });

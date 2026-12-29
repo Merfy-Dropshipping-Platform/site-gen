@@ -262,6 +262,7 @@ export class ChromiumRenderer implements PageRenderer {
       vitals: () => job.guard(() => session.vitals()),
       lighthouse: (waitMs) => job.guard(() => session.lighthouse(waitMs)),
       shoot: (index, quality) => job.guard(() => session.shoot(index, quality)),
+      detect: (section) => job.guard(() => session.detect(section)),
       layout: (section) => job.guard(() => session.layout(section)),
       shootClip: (finding, quality) => job.guard(() => session.shootClip(finding, quality)),
       locateSection: (section) => job.guard(() => session.locateSection(section)),

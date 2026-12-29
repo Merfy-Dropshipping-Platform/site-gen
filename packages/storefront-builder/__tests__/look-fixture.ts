@@ -2,6 +2,7 @@
 // снимки заданного веса, запись вызовов.
 import {
   VIEWPORTS,
+  type DetectorFinding,
   type LayoutFinding,
   type LookDevice,
   type MarkResult,
@@ -17,6 +18,13 @@ export interface FakeSessionOptions {
   // Вес снимка в байтах; функция — вес по номеру экрана и качеству.
   shotBytes?: number | ((index: number, quality: number) => number);
   facts?: Partial<PageFacts>;
+  findings?: DetectorFinding[];
+  detectError?: Error;
+  // Находки детектора по id секции (запуск с `section`): отбор по элементам внутри секции делает страница, в проверке
+  // с подменой — этот список. Настоящий отбор проверяет `look-browser.test.ts` в Chromium.
+  sectionFindings?: Record<string, DetectorFinding[]>;
+  // Детектор не отвечает.
+  detectHangs?: boolean;
   shootError?: Error;
   // Находки проверок вёрстки, которые вернёт страница; `layoutError` — проверки падают.
   layout?: LayoutFinding[];
@@ -70,6 +78,8 @@ export interface SectionCalls {
   located: Array<{ device: LookDevice; section: string }>;
   shot: Array<{ device: LookDevice; section: string; quality: number }>;
   layout: Array<{ device: LookDevice; section: string | undefined }>;
+  // Запуски детектора: с id секции — в снимке секции, без него — в снимке страницы.
+  detect: Array<{ device: LookDevice; section: string | undefined }>;
   // На каких устройствах читали Web Vitals и запускали Lighthouse.
   vitals?: LookDevice[];
   lighthouse?: LookDevice[];
@@ -95,7 +105,7 @@ export function fakeSession(
   device: LookDevice,
   options: FakeSessionOptions,
   calls: ShootCall[],
-  sectionCalls: SectionCalls = { located: [], shot: [], layout: [] },
+  sectionCalls: SectionCalls = { located: [], shot: [], layout: [], detect: [] },
   motionCalls: MotionCalls[] = [],
 ): PageSession {
   const bytes = options.shotBytes ?? 1_000;
@@ -114,6 +124,15 @@ export function fakeSession(
       calls.push({ device, index, quality });
       const size = typeof bytes === 'function' ? bytes(index, quality) : bytes;
       return Promise.resolve(new Uint8Array(size).fill(index + 1));
+    },
+    detect(section) {
+      sectionCalls.detect.push({ device, section });
+      if (options.detectError) return Promise.reject(options.detectError);
+      // Детектор завис: ответа нет, пока страницу не закроют.
+      if (options.detectHangs) return new Promise<DetectorFinding[]>(() => undefined);
+      // Находки по секциям, как отбирает их страница: с `section` — только своя секция.
+      const own = section === undefined ? options.findings : (options.sectionFindings?.[section] ?? []);
+      return Promise.resolve(own ?? []);
     },
     layout(section) {
       sectionCalls.layout.push({ device, section });
@@ -199,6 +218,7 @@ export function fakeRenderer(options: FakeRendererOptions = {}) {
     located: [],
     shot: [],
     layout: [],
+    detect: [],
     vitals: [],
     lighthouse: [],
     lighthouseWaits: [],

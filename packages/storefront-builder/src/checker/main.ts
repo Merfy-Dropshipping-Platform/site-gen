@@ -5,6 +5,7 @@ import { consumeAudits } from '../audit/run';
 import { openBroker } from '../broker';
 import { jsonLog } from '../log';
 import { ChromiumRenderer } from '../look/look-browser';
+import { startDetects } from '../detect/detect-job';
 import { startLooks } from '../look/look-job';
 import { capture } from '../design/design-capture';
 import { DesignGuard } from '../design/design-guard';
@@ -43,13 +44,15 @@ const renderer = new ChromiumRenderer({
 if (settings.sitesUrl === null) log('look-disabled', { reason: 'SITES_SERVICE_URL не задан' });
 else {
   void renderer.warm().catch((error: unknown) => log('look-warm-failed', { error: String(error) }));
-  await startLooks(broker, {
+  const rendererDeps = {
     renderer,
-    fetch: (address, init) => fetch(address, init),
+    fetch: (address: string, init: RequestInit) => fetch(address, init),
     sitesUrl: settings.sitesUrl,
     log,
     now: () => Date.now(),
-  });
+  };
+  await startLooks(broker, rendererDeps);
+  await startDetects(broker, rendererDeps);
 }
 // «Дизайн по ссылке» (21.11): свой браузер на задание за своим фильтром адресов, свои места и срок — снимки черновика
 // и дизайн друг друга не ждут. Неизвестный инструмент в DESIGN_STYLE / DESIGN_OUTLINE роняет запуск: настройку видно сразу.

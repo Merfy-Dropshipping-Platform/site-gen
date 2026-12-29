@@ -55,6 +55,41 @@ describe.skipIf(!hasChromium)('снимок черновика · настоящ
     }
   }, 60_000);
 
+  it('детектор Impeccable находит признаки ИИ-дизайна и фильтрует по секции', async () => {
+    const rendered = await renderer.open({ html: FIXTURE, devices: ['desktop'] });
+    try {
+      const [desktop] = rendered.sessions;
+      if (desktop === undefined) throw new Error('нет экрана');
+      const rules = (await desktop.detect()).map((finding) => finding.rule);
+      expect(rules).toContain('gradient-text');
+      expect(rules).toContain('side-tab');
+    } finally {
+      await rendered.close();
+    }
+
+    const heading =
+      '<h2 style="background:linear-gradient(90deg,#7c3aed,#06b6d4);-webkit-background-clip:text;color:transparent;font-size:36px;margin:0">Заголовок</h2>';
+    const card =
+      '<div style="border-left:6px solid #7c3aed;border-radius:12px;padding:16px;margin:12px 0">Карточка</div>';
+    const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;font-family:sans-serif">
+<div data-section-id="first-1"><section style="padding:24px">${heading}${card}</section></div>
+<div data-section-id="second-2"><section style="padding:24px">${heading}</section></div>
+<div data-section-id="empty-3"><section style="padding:24px"><p style="font-size:16px;color:#222">Просто текст</p></section></div>
+</body></html>`;
+    const first = await renderer.open({ html, devices: ['mobile'] });
+    const second = await renderer.open({ html, devices: ['mobile'] });
+    try {
+      const firstFindings = await first.sessions[0]!.detect('first-1');
+      expect(firstFindings.map((finding) => finding.rule).sort()).toEqual(['gradient-text', 'side-tab']);
+      const secondFindings = await second.sessions[0]!.detect('second-2');
+      expect(secondFindings.map((finding) => finding.rule)).toEqual(['gradient-text']);
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  }, 60_000);
+
   it('задание целиком: факты, находки, картинки по экранам, телефон первым', async () => {
     const reply = await runLookJob(
       {

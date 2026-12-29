@@ -1,5 +1,12 @@
-// Снимок черновика: одна страница в Chromium (перенесено 28.10 из merfy-mcp `src/nova/look-page.ts`; поправки — zod 4
-// и пути пакета). Открывает HTML превью на адресе магазина, ждёт, пока страница догрузится, измеряет её и снимает экраны.
+// Страница черновика в Chromium (перенесено 28.10 из merfy-mcp `src/nova/look-page.ts`; поправки — zod 4 и пути
+// пакета). Открывает HTML превью на адресе магазина, ждёт загрузки, измеряет её, снимает экраны и отдаёт сессию
+// проверкам (`look`) и отдельному детектору Impeccable (`src/detect/`, `vendor/impeccable/`).
+//
+// Детектор (разобрано по `crates/live` и `browser-bundle/50-scan.js` из pbakaus/impeccable, коммит 8409a56) не
+// запускается сам: `window.__IMPECCABLE_CONFIG__ = { autoScan: false }` выключен, а `impeccableDetectAsync()` вызывается
+// только методом `detect()` отдельного задания. Скрипт считает правила в WASM-ядре на живом DOM и возвращает группы
+// находок по элементам; находки уровня страницы идут группой с `isPageLevel`.
+import { readFileSync } from 'node:fs';
 import type { BrowserContext, Page, Route } from 'playwright';
 import { z } from 'zod';
 import { AXE_IN_PAGE, AXE_RULES, axeScript } from '../checks/browser/semantic';
@@ -12,6 +19,7 @@ import { motionRunner } from './look-motion-page';
 import { SAMPLE_CART_ID, SAMPLE_CART_PARAM, cartBodyOf, parseSample, type LookCartLine } from './look-sample';
 import {
   VIEWPORTS,
+  type DetectorFinding,
   type LayoutFinding,
   type LookDevice,
   type PageFacts,
@@ -47,6 +55,21 @@ export function entryUrlOf(html: string): string {
   const url = new URL(parsed.data.shop.url);
   return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}/` : `${FALLBACK_ORIGIN}/`;
 }
+
+let detectorSource: string | undefined;
+function detectorScript(): string {
+  detectorSource ??= readFileSync(
+    new URL('../../vendor/impeccable/detect-antipatterns-browser.js', import.meta.url),
+    'utf8',
+  );
+  return detectorSource;
+}
+
+const DetectorOutput = z.array(
+  z.object({
+    findings: z.array(z.object({ type: z.string(), name: z.string().optional(), detail: z.string().optional() })),
+  }),
+);
 
 // Чтение корзины витрины: `GET <шлюз>/store/carts/<номер снимка>`. Шлюз — любой публичный адрес из конфига страницы.
 const CART_READ_PATH = new RegExp(`/store/carts/${SAMPLE_CART_ID}/?$`);
@@ -179,6 +202,75 @@ async function measure(page: Page, collector: Collector): Promise<PageFacts> {
   });
   const brokenImages = new Set([...dom.broken, ...collector.failedImages]).size;
   return { pageHeight: dom.pageHeight, sideScroll: dom.sideScroll, brokenImages, consoleErrors: collector.errors };
+}
+
+// Детектор отдаёт группы по элементам: `selector` (не привязан к документу: `div:nth-of-type(1) > section > div` подходит
+// к элементам разных секций), `rect` (getBoundingClientRect на момент запуска), `isPageLevel`. Самого элемента в ответе нет,
+// поэтому принадлежность секции определяется в странице, сразу после запуска (пока `rect` совпадает с живыми рамками):
+// 1) находка уровня страницы в секцию не входит; 2) среди элементов по `selector` берутся те, чья рамка совпала с `rect`
+// (до 1,5 px), и находка принадлежит секции, если один из них лежит внутри её обёртки; 3) нет такого элемента (селектор
+// не разобрался) — по рамке: центр `rect` внутри места секции (рамка обёртки, а у обёртки без рамки — объединение
+// видимых потомков, как в `LOCATE_SCRIPT`).
+const DETECT_IN_SECTION_BODY = `async (find, id) => {
+  const detect = window.impeccableDetectAsync;
+  if (typeof detect !== 'function') throw new Error('детектор не подключился');
+  const groups = await detect.call(window);
+  const wrapper = find(id);
+  if (!wrapper) return [];
+  const sized = (rect) => rect.width >= 1 && rect.height >= 1;
+  const own = wrapper.getBoundingClientRect();
+  const boxes = sized(own)
+    ? [own]
+    : [...wrapper.querySelectorAll('*')].map((node) => node.getBoundingClientRect()).filter(sized);
+  const area = {
+    left: Math.min(...boxes.map((rect) => rect.left)),
+    top: Math.min(...boxes.map((rect) => rect.top)),
+    right: Math.max(...boxes.map((rect) => rect.right)),
+    bottom: Math.max(...boxes.map((rect) => rect.bottom)),
+  };
+  const same = (rect, node) => {
+    const live = node.getBoundingClientRect();
+    return ['left', 'top', 'width', 'height'].every((key) => Math.abs(live[key] - rect[key]) <= 1.5);
+  };
+  return groups.filter((group) => {
+    if (group.isPageLevel) return false;
+    let nodes = [];
+    try {
+      nodes = [...document.querySelectorAll(group.selector)].filter((node) => same(group.rect, node));
+    } catch {
+      nodes = [];
+    }
+    if (nodes.length > 0) return nodes.some((node) => wrapper.contains(node));
+    if (boxes.length === 0) return false;
+    const x = group.rect.left + group.rect.width / 2;
+    const y = group.rect.top + group.rect.height / 2;
+    return x >= area.left && x <= area.right && y >= area.top && y <= area.bottom;
+  });
+}`;
+
+const detectInSectionScript = (section: string): string =>
+  `(${DETECT_IN_SECTION_BODY})(${SECTION_FINDER}, ${JSON.stringify(section)})`;
+
+async function runDetector(page: Page, section?: string): Promise<DetectorFinding[]> {
+  await page.evaluate(() => Object.assign(window, { __IMPECCABLE_CONFIG__: { autoScan: false } }));
+  await page.addScriptTag({ content: detectorScript() });
+  const raw: unknown =
+    section === undefined
+      ? await page.evaluate(async () => {
+          const detect: unknown = Reflect.get(window, 'impeccableDetectAsync');
+          if (typeof detect !== 'function') throw new Error('детектор не подключился');
+          const found: unknown = await detect.call(window);
+          return found;
+        })
+      : await page.evaluate(detectInSectionScript(section));
+  const groups = DetectorOutput.parse(raw);
+  return groups.flatMap((group) =>
+    group.findings.map((finding) => ({
+      rule: finding.type,
+      name: finding.name ?? finding.type,
+      detail: finding.detail ?? '',
+    })),
+  );
 }
 
 // Экран с номером `index`: страница прокручивается на `index` высот экрана.
@@ -428,6 +520,7 @@ export async function openPage(
     viewport,
     facts,
     shoot: (index, quality) => shootScreen(page, viewport, index, quality),
+    detect: (section) => runDetector(page, section),
     layout: (section) => runLayout(page, device, section),
     ...pageChecks(page, device, options),
     shootClip: (finding, quality) => shootClip(page, viewport, finding, quality),

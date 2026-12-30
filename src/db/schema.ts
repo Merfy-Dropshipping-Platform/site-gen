@@ -168,6 +168,26 @@ export const site = pgTable("site", {
     // Своя подпись под подвалом: мерчант правит её в карточке темы (кабинет); пусто или стандартный текст платформы —
     // подвал показывает «Разработано на Merfy» ссылкой (footer-data.ts пяти тем, shop.signature новой темы).
     themeBrandName?: string;
+    // SEO-настройки магазина (черновик 29.12, spec 2026-12-29-seo-files-constructor-design.md).
+    // Читаются обзором SEO; запись появится вместе с конструктором robots.txt и разметки.
+    seo?: {
+      // Флаг магазина поверх флага контура STOREFRONT_INDEXABLE. Нет ключа — как раньше, флаг контура.
+      indexable?: boolean;
+      robots?: {
+        rules?: Array<{
+          id?: string;
+          path: string;
+          note?: string;
+          createdAt?: string;
+          createdBy?: string;
+        }>;
+      };
+      verification?: {
+        yandex?: string;
+        google?: string;
+      };
+      structuredData?: Record<string, boolean>;
+    };
   }>(),
   // Закреплённая версия темы (e.g. "1.2.0"). Null = использовать latest.
   themeVersion: text("theme_version"),

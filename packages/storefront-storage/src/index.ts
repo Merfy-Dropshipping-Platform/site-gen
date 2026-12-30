@@ -51,7 +51,7 @@ export {
 } from './publish-rules';
 export { UPLOAD_CONCURRENCY, uploadBuild, type UploadReport } from './upload';
 export { GONE_DAYS, GONE_ENTITY_TYPES, NOT_FOUND_FILE, buildRoutesTable, type PreviousBuild } from './routes-table';
-export { SITEMAP_LIMIT, seoFiles, type SeoFile, type SeoRequest } from './sitemap';
+export { SITEMAP_LIMIT, robotsText, seoFiles, sitemapSummary, type SeoFile, type SeoRequest, type SitemapGroup, type SitemapSummary } from './sitemap';
 export { DEFAULT_CONTENT_TYPE, cacheClassOf, contentTypeOf } from './content-types';
 
 // Указатель

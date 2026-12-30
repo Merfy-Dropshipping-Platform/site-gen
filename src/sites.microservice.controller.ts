@@ -163,6 +163,21 @@ export class SitesMicroserviceController {
     }
   }
 
+  @MessagePattern("sites.seo_overview")
+  async seoOverview(@Payload() data: any) {
+    try {
+      const { tenantId, siteId } = data ?? {};
+      if (!tenantId || !siteId)
+        return { success: false, message: "tenantId and siteId are required" };
+      const overview = await this.service.seoOverview(tenantId, siteId);
+      if (!overview) return { success: false, message: "site_not_found" };
+      return { success: true, data: overview };
+    } catch (e: any) {
+      this.logger.error("seo_overview failed", e);
+      return { success: false, message: e?.message ?? "internal_error" };
+    }
+  }
+
   @MessagePattern("sites.get_site_by_slug")
   async getSiteBySlug(@Payload() data: any) {
     try {

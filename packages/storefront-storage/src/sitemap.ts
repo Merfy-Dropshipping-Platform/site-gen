@@ -18,7 +18,7 @@ const CLOSED_ROBOTS = 'User-agent: *\nDisallow: /\n';
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>';
 const SITEMAP_NS = 'http://www.sitemaps.org/schemas/sitemap/0.9';
 
-type SitemapGroup = 'pages' | 'products' | 'collections' | 'blog';
+export type SitemapGroup = 'pages' | 'products' | 'collections' | 'blog';
 const GROUP_ORDER: readonly SitemapGroup[] = ['pages', 'products', 'collections', 'blog'];
 // В какой файл карты идёт страница какой сущности; null — в карту не идёт. Новый тип сущности в блоке 4 без строки
 // здесь не соберётся: Record требует ключ на каждый тип.
@@ -112,8 +112,30 @@ function sitemapFiles(manifest: StorefrontManifest, publicUrl: string): SeoFile[
   return [index, ...chunks.map((chunk) => ({ path: chunk.path, text: xmlOf('urlset', 'url', chunk.entries) }))];
 }
 
+// robots.txt магазина: закрытый контур — Disallow: /, открытый — Allow: / и ссылка на индекс карты.
+export function robotsText(publicUrl: string, indexable: boolean): string {
+  if (!indexable) return CLOSED_ROBOTS;
+  return `User-agent: *\nAllow: /\n\nSitemap: ${urlOf(publicUrl, SITEMAP_INDEX)}\n`;
+}
+
+export interface SitemapSummary {
+  counts: Readonly<Record<SitemapGroup, number>>;
+  updatedAt: string | null;
+}
+
+// Сводка карты для обзора SEO: сколько адресов в каждой группе и самая свежая дата правки.
+export function sitemapSummary(manifest: StorefrontManifest, publicUrl: string): SitemapSummary {
+  const groups = groupEntries(manifest.pages, publicUrl);
+  const entries = GROUP_ORDER.flatMap((group) => groups.get(group) ?? []);
+  const counts = Object.fromEntries(
+    GROUP_ORDER.map((group) => [group, groups.get(group)?.length ?? 0]),
+  ) as Record<SitemapGroup, number>;
+  const updatedAt = latest(entries);
+  return { counts, updatedAt: updatedAt === '' ? null : updatedAt };
+}
+
 export function seoFiles(request: SeoRequest): SeoFile[] {
-  if (!request.indexable) return [{ path: ROBOTS, text: CLOSED_ROBOTS }];
-  const robots = `User-agent: *\nAllow: /\n\nSitemap: ${urlOf(request.publicUrl, SITEMAP_INDEX)}\n`;
+  const robots = robotsText(request.publicUrl, request.indexable);
+  if (!request.indexable) return [{ path: ROBOTS, text: robots }];
   return [{ path: ROBOTS, text: robots }, ...sitemapFiles(request.manifest, request.publicUrl)];
 }

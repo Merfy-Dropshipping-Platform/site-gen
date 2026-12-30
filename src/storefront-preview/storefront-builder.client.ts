@@ -54,6 +54,103 @@ function shopPointerOf(value: unknown): ShopPointer | null {
   return { build, paused, pending };
 }
 
+/** Сводка SEO живой сборки магазина (сборщик: GET /seo). */
+export interface BuilderSeoState {
+  live: number | null;
+  paused: boolean;
+  pending: number | null;
+  indexable: boolean;
+  indexableSource: "site" | "env";
+  robots: string;
+  sitemap: {
+    url: string;
+    groups: Readonly<Record<"pages" | "products" | "collections" | "blog", number>>;
+    updatedAt: string | null;
+  } | null;
+  structuredData: { productPages: number } | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isNumberOrNull = (value: unknown): value is number | null =>
+  value === null || isNumber(value);
+
+type SitemapKey = 'pages' | 'products' | 'collections' | 'blog';
+const SITEMAP_KEYS: readonly SitemapKey[] = ['pages', 'products', 'collections', 'blog'];
+
+type SitemapResult =
+  | { readonly ok: true; readonly value: BuilderSeoState['sitemap'] }
+  | { readonly ok: false };
+
+function builderSitemapOf(value: unknown): SitemapResult {
+  if (value === null) return { ok: true, value: null };
+  if (!isRecord(value)) return { ok: false };
+  const { url, groups, updatedAt } = value;
+  if (typeof url !== 'string' || !isRecord(groups)) return { ok: false };
+  if (updatedAt !== null && typeof updatedAt !== 'string') return { ok: false };
+  const counts: Partial<Record<SitemapKey, number>> = {};
+  for (const key of SITEMAP_KEYS) {
+    const count = groups[key];
+    if (!isNumber(count)) return { ok: false };
+    counts[key] = count;
+  }
+  return {
+    ok: true,
+    value: {
+      url,
+      groups: counts as Record<SitemapKey, number>,
+      updatedAt,
+    },
+  };
+}
+
+function builderSeoStateOf(value: unknown): BuilderSeoState | null {
+  if (!isRecord(value)) return null;
+  const {
+    live,
+    paused,
+    pending,
+    indexable,
+    indexableSource,
+    robots,
+    sitemap,
+    structuredData,
+  } = value;
+  if (!isNumberOrNull(live) || typeof paused !== 'boolean') return null;
+  if (!isNumberOrNull(pending)) return null;
+  if (typeof indexable !== 'boolean') return null;
+  if (indexableSource !== 'site' && indexableSource !== 'env') return null;
+  if (typeof robots !== 'string') return null;
+  const parsedSitemap = builderSitemapOf(sitemap);
+  if (!parsedSitemap.ok) return null;
+  if (structuredData !== null) {
+    if (!isRecord(structuredData)) return null;
+    const pages = structuredData.productPages;
+    if (!isNumber(pages)) return null;
+    return {
+      live,
+      paused,
+      pending,
+      indexable,
+      indexableSource,
+      robots,
+      sitemap: parsedSitemap.value,
+      structuredData: { productPages: pages },
+    };
+  }
+  return {
+    live,
+    paused,
+    pending,
+    indexable,
+    indexableSource,
+    robots,
+    sitemap: parsedSitemap.value,
+    structuredData: null,
+  };
+}
+
 @Injectable()
 export class StorefrontBuilderClient {
   private readonly baseUrl: string;
@@ -76,6 +173,20 @@ export class StorefrontBuilderClient {
     try {
       const value: unknown = JSON.parse(answer.body);
       return shopPointerOf(value);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Обзор SEO магазина из живой сборки: robots.txt, карта и разметка товаров.
+   * Сборщика нет, он недоступен или ответ не по форме — null.
+   */
+  async seoOf(siteId: string): Promise<BuilderSeoState | null> {
+    const answer = await this.call("/seo", { shop: siteId });
+    if (answer.status !== 200) return null;
+    try {
+      return builderSeoStateOf(JSON.parse(answer.body));
     } catch {
       return null;
     }

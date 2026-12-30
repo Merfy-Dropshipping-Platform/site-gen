@@ -28,6 +28,7 @@ import { StorefrontSectionsController } from "./storefront-sections.controller";
     SdkDocsController,
   ],
   providers: [StorefrontBuilderClient],
+  exports: [StorefrontBuilderClient],
 })
 export class StorefrontPreviewModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

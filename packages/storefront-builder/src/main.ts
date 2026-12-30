@@ -244,6 +244,7 @@ const drawDeps = {
   catalog,
   themes: loaded.themes,
   renderHash: platform.renderHash,
+  indexable: settings.indexable,
   log,
   preview,
   // Инструменты секций и документация SDK (блок 14 «Секций и SDK»).

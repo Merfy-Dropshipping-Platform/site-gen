@@ -48,6 +48,7 @@ import {
   type StorefrontBuildStatus,
 } from "./storefront-handoff/storefront-build-status";
 import { StorefrontBuilderClient } from "./storefront-preview/storefront-builder.client";
+import { buildSeoOverview, type SeoOverview } from "./seo/seo-overview";
 import { StoreContentService, resolveStoreContent } from "./content/store-content.service";
 import { rewriteCurrent } from "./content/rewrite-current";
 import { toStoreContentSite } from "./content/store-content.port";
@@ -501,6 +502,29 @@ export class SitesDomainService {
       ...row,
       theme: row.theme?.id ? row.theme : null,
     };
+  }
+
+  /**
+   * Обзор SEO магазина (кабинет и Визи): адрес, индексация, SEO главной,
+   * robots.txt, карта сайта и разметка живой сборки. Только чтение.
+   */
+  async seoOverview(
+    tenantId: string,
+    siteId: string,
+  ): Promise<SeoOverview | null> {
+    const site = await this.get(tenantId, siteId);
+    if (!site) return null;
+    const builder = this.storefrontBuilder
+      ? await this.storefrontBuilder.seoOf(siteId).catch((e: unknown) => {
+          this.logger.warn(
+            `seo overview: сборщик не ответил для ${siteId}: ${
+              e instanceof Error ? e.message : e
+            }`,
+          );
+          return null;
+        })
+      : null;
+    return buildSeoOverview(site, builder);
   }
 
   async getBySlug(slug: string) {

@@ -31,6 +31,7 @@ import type { ThemeCatalog } from './theme-catalog';
 import { sectionPreview, shopPreview, shopPreviewDeps, shopSections } from './shop-preview';
 import { EXTENSION_PLACES_ROUTE, extensionPlaces } from './extension-places';
 import { POINTER_ROUTE, pointerState, pointerStateDeps } from './pointer-state';
+import { SEO_ROUTE, seoState, seoStateDeps } from './seo-state';
 import { standTokens, themePanel, type PreviewDeps } from './stand-preview';
 import { EXTENSION_SECTION_ROUTE, extensionSection } from './extension-section';
 import type { SdkDocs } from './sdk-docs';
@@ -58,6 +59,8 @@ export interface DrawDeps {
   // «Секций и SDK». Нет — эти адреса отвечают 404.
   sections?: SectionToolsDeps;
   docs?: SdkDocs;
+  // Магазины для поиска (STOREFRONT_INDEXABLE): обзор SEO показывает robots.txt и карту.
+  indexable?: boolean;
 }
 
 export interface DrawAnswer {
@@ -268,6 +271,14 @@ async function route(deps: DrawDeps, request: IncomingMessage): Promise<DrawAnsw
   if (url.pathname === POINTER_ROUTE) {
     if (request.method !== 'GET') return { status: 405, body: '' };
     return pointerState(pointerStateDeps(deps.snapshot.db, deps.store, deps.log), url.searchParams.get('shop'));
+  }
+  // Обзор SEO магазина для кабинета и Визи: robots.txt, сводка карты и разметка живой сборки.
+  if (url.pathname === SEO_ROUTE) {
+    if (request.method !== 'GET') return { status: 405, body: '' };
+    return seoState(
+      seoStateDeps(deps.snapshot.db, deps.store, deps.log, deps.indexable ?? false),
+      url.searchParams.get('shop'),
+    );
   }
   if (url.pathname in AUDIT_ROUTES) return auditRoute(deps, request, url);
   // Секция версии расширения от сервиса extensions через sites (блок 12 «Секций и SDK», 12.6).

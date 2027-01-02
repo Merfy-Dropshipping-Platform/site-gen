@@ -1,4 +1,4 @@
-import { checkManifest, type StorefrontManifest } from '@merfy/storefront-build';
+import { checkManifest, isDemoProductPath, type StorefrontManifest } from '@merfy/storefront-build';
 import {
   manifestKey,
   readObject,
@@ -64,12 +64,7 @@ const indexableOf = (value: unknown): boolean | null => {
   return null;
 };
 
-export const seoStateDeps = (
-  db: Queryable,
-  store: ObjectStore,
-  log: Log,
-  defaultIndexable: boolean,
-): SeoStateDeps => ({
+export const seoStateDeps = (db: Queryable, store: ObjectStore, log: Log, defaultIndexable: boolean): SeoStateDeps => ({
   shop: (shopId) => readShop(db, shopId),
   indexableSetting: async (shopId) => {
     const result = await db.query(INDEXABLE_SQL, [shopId]);
@@ -85,7 +80,7 @@ export const seoStateDeps = (
 });
 
 const productPagesOf = (manifest: StorefrontManifest): number =>
-  manifest.pages.filter((page) => page.entity.type === 'product').length;
+  manifest.pages.filter((page) => page.entity.type === 'product' && !isDemoProductPath(page.path)).length;
 
 async function stateOf(deps: SeoStateDeps, shopId: string): Promise<DrawAnswer> {
   const shop = await deps.shop(shopId);

@@ -289,7 +289,7 @@ function headTagsOf(
     list !== undefined && !listQueryIsEmpty(list.query)
       ? `<meta name="robots" content="noindex, follow"><meta name="merfy-list" content="${escapeMetaValue(listQueryString(list.query))}">`
       : '';
-  const meta = NOINDEX_PAGE_IDS.has(route.id) ? NOINDEX_META : listMeta;
+  const meta = NOINDEX_PAGE_IDS.has(route.id) || route.noindex === true ? NOINDEX_META : listMeta;
   const tag = variantsTagOf(pageVariantsOf(pageProductsOf(route, placed, props)));
   const bytes = Buffer.byteLength(tag, 'utf8');
   if (bytes > VARIANTS_NOTICE_BYTES)

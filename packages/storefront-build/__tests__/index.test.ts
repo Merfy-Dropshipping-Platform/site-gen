@@ -114,6 +114,7 @@ const API = [
   'shopRoutes',
   'templateShown',
   'routeDuplicates',
+  'isDemoProductPath',
   'isRecordType',
   'previewRecordPath',
   'findPreviewRecord',

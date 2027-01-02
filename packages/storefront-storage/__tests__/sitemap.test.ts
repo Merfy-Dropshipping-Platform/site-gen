@@ -47,6 +47,14 @@ describe('robots.txt и карта сайта', () => {
     for (const path of service) expect(map, path).not.toContain(`scarf.merfy.ru${path}<`);
   });
 
+  it('демо-страницы товара пустого магазина (/product/merfy-demo-N) в карту не попадают', () => {
+    const page = { ...SCARF, path: '/product/merfy-demo-1', entity: 'product:merfy-demo-1' };
+    const files = seoFiles({ manifest: buildOf([HOME, SCARF, page]).manifest, publicUrl: PUBLIC_URL, indexable: true });
+    const map = textOf(files, '/sitemap-products.xml') ?? '';
+    expect(map).toContain(SCARF.path);
+    expect(map).not.toContain('/product/merfy-demo-1');
+  });
+
   it('robots.txt ссылается на индекс карты', () => {
     const files = seoFiles({ manifest: buildOf([HOME]).manifest, publicUrl: PUBLIC_URL, indexable: true });
     expect(textOf(files, '/robots.txt')).toBe(

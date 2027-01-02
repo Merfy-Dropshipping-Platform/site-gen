@@ -156,6 +156,20 @@ describe('страница превью и один блок на шаблоне
     expect(pageInfoById(inputs, 'page-unknown')).toEqual(HOME_PAGE);
   });
 
+  it('демо-товар пустого магазина открывается по /product/merfy-demo-1, а не пример товара', () => {
+    const inputs = recordInputs([]);
+    expect(previewRecordPath(inputs, 'product', '/product/merfy-demo-1')).toBe('/product/merfy-demo-1');
+    expect(findPreviewRecord(inputs, 'product', '/product/merfy-demo-1')?.record).toMatchObject({
+      id: 'merfy-demo-1',
+      title: 'Товар',
+      url: '/product/merfy-demo-1',
+      price: money(250_000),
+      images: [],
+    });
+    expect(routeOf('/product/merfy-demo-1', inputs, 'preview').record?.id).toBe('merfy-demo-1');
+    expect(previewRecordPath(inputs, 'product', null)).toBe('/product/primer-tovara');
+  });
+
   it('isRecordType — только виды записей', () => {
     expect(['product', 'collection', 'blog', 'article', 'policy'].every(isRecordType)).toBe(true);
     expect(['home', 'not-found', 'page-product', 'stand'].some(isRecordType)).toBe(false);

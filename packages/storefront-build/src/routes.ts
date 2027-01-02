@@ -1,3 +1,4 @@
+import { DEMO_RECORD_VALUE, demoProductEntries } from './demo-records';
 import { StorefrontBuildError } from './errors';
 import type { BuildInputs } from './inputs';
 import type { PageEntityType } from './manifest';
@@ -32,6 +33,8 @@ export interface ShopRoute {
   // Вторые адреса страницы списка — 301 на path (…/page/1); у записи свои — record.aliases. Блок 10, часть 10а
   // (Р10а-16): адреса-копии страницы — тот же HTML своим файлом (/account → account/index.html); нет — копий нет.
   aliases?: readonly string[] | readonly RouteCopy[];
+  // Демо-страница товара пустого магазина: в выдачу поиска не идёт, в карте сайта её нет.
+  noindex?: true;
 }
 
 // Адрес-копия страницы блока 10 (Р10а-16): адрес и файл того же HTML.
@@ -124,13 +127,14 @@ const recordListOf = (entry: RecordEntry): Pick<ShopRoute, 'list' | 'aliases'> =
   LIST_RECORD_TYPES.has(entry.type) ? { list: { page: 1 }, aliases: [`${entry.path}/page/1`] } : {};
 
 // Страница записи: id — id шаблона (его список секций), адрес — основной адрес записи, файл — <адрес>/index.html.
-const recordRouteOf = (entry: RecordEntry): ShopRoute => ({
+const recordRouteOf = (entry: RecordEntry, noindex = false): ShopRoute => ({
   id: entry.type,
   path: entry.path,
   file: `${entry.path.slice(1)}/index.html`,
   entity: entry.entity.type,
   record: entry,
   ...recordListOf(entry),
+  ...(noindex ? { noindex: true as const } : {}),
 });
 
 interface Routes {
@@ -151,6 +155,27 @@ const RECORD_ENTRIES: Readonly<Record<PageMode, (inputs: BuildInputs) => readonl
   preview: (inputs) => previewIndex(inputs).entries,
 };
 
+// Метка демо-товара в полях секций (merfy:demo / merfy:demo:<n>): её ставит снимок темы, пока мерчант не выбрал товар.
+const hasDemoMarks = (inputs: BuildInputs): boolean => {
+  const hasMark = (value: unknown): boolean => {
+    if (typeof value === 'string') return DEMO_RECORD_VALUE.test(value);
+    if (Array.isArray(value)) return value.some(hasMark);
+    if (value !== null && typeof value === 'object') return Object.values(value).some(hasMark);
+    return false;
+  };
+  return Object.values(inputs.code.pages).some((instances) => hasMark(instances));
+};
+
+// Страницы демо-товаров /product/merfy-demo-<1..4>: в пустом магазине карточки каталога и секций показывают заглушки,
+// в магазине с товарами — свитеры по метке merfy:demo. В сборке — только при показанном шаблоне товара; в превью —
+// всегда, чтобы клик по карточке открывал шаблон. Записи не входят в recordIndex: только отдельные маршруты.
+const demoEntriesOf = (inputs: BuildInputs, mode: PageMode, index: RecordIndex): RecordEntry[] => {
+  if (mode === 'live' && !templateShown(inputs, 'product')) return [];
+  const emptyStore = recordIndex(inputs).products.length === 0;
+  if (!emptyStore && !hasDemoMarks(inputs)) return [];
+  return demoProductEntries(emptyStore).filter((entry) => index.atPath(entry.path) === null);
+};
+
 const routesByMode: Readonly<Record<PageMode, WeakMap<BuildInputs, Routes>>> = {
   live: new WeakMap(),
   preview: new WeakMap(),
@@ -165,8 +190,11 @@ function routesOf(inputs: BuildInputs, mode: PageMode = 'live'): Routes {
     (page): ShopRoute => ({ id: page.id, path: page.slug, file: `${page.slug.slice(1)}/index.html`, entity: 'site' }),
   );
   // Каталог и страницы N списков (блок 11 «Секций и SDK», часть 11а) — после страниц записей.
-  const records = RECORD_ENTRIES[mode](inputs).map(recordRouteOf);
   const index = mode === 'preview' ? previewIndex(inputs) : recordIndex(inputs);
+  const records = [
+    ...RECORD_ENTRIES[mode](inputs).map((entry) => recordRouteOf(entry)),
+    ...demoEntriesOf(inputs, mode, index).map((entry) => recordRouteOf(entry, true)),
+  ];
   const list = [
     ...SHOP_ROUTES,
     ...specialRoutes(inputs, mode),
@@ -230,13 +258,21 @@ function recordById(index: RecordIndex, type: RecordType, id: string): RecordEnt
 // Запись превью, которую просят явно (id, адрес или handle), без запасной по умолчанию: нет такой — null. Для снимка
 // черновика (`look`): он должен сказать, что записи нет, а не показать другую.
 export function findPreviewRecord(inputs: BuildInputs, type: RecordType, id: string): RecordEntry | null {
-  return recordById(previewIndex(inputs), type, id);
+  const found = recordById(previewIndex(inputs), type, id);
+  if (found !== null || type !== 'product') return found;
+  const decoded = decodedPath(id);
+  return (
+    demoEntriesOf(inputs, 'preview', previewIndex(inputs)).find(
+      (entry) =>
+        entry.id === id || entry.path === id || entry.path === decoded || entry.path === recordPath.product(id),
+    ) ?? null
+  );
 }
 
 // Адрес записи шаблона в превью (часть 8б-2): запись record, иначе запись по умолчанию (record-preview.ts).
 export function previewRecordPath(inputs: BuildInputs, type: RecordType, id: string | null): string | undefined {
   const index = previewIndex(inputs);
-  const found = id === null ? null : recordById(index, type, id);
+  const found = id === null ? null : findPreviewRecord(inputs, type, id);
   return (found ?? defaultRecord(index, type))?.path;
 }
 

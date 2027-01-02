@@ -37,6 +37,7 @@ export {
 } from './routes';
 // Страницы записей (блок 8 «Секций и SDK», часть 8б)
 export { recordIndex, routeDuplicates, shopRoutes, templateShown, type RouteDuplicate } from './routes';
+export { isDemoProductPath } from './demo-records';
 // Превью шаблонов записей (часть 8б-2)
 export { findPreviewRecord, isRecordType, previewRecordPath } from './routes';
 // Каталог, страницы списка и параметры списка (блок 11 «Секций и SDK», часть 11а)

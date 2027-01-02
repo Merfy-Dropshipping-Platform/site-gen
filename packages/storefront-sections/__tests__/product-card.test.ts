@@ -348,7 +348,7 @@ describe.each(SECTIONS)('«%s»: параметры карточки', (name) =>
       ...CARDS[1]!,
       id: `merfy-demo-${n}`,
       title: 'Товар',
-      url: '/catalog',
+      url: `/product/merfy-demo-${n}`,
       price: money(250_000),
       compareAtPrice: null,
       image: null,

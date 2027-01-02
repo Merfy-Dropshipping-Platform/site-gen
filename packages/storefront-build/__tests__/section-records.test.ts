@@ -289,10 +289,10 @@ describe('магазин без товаров — демо-записи вме�
 // Метка «демо» темы из магазина (demo-records.ts): свитеры старых тем вместо товаров мерчанта, пока мерчант не выбрал
 // товар или коллекцию. Без метки — правила выше, как раньше.
 describe('демо-записи по метке темы из магазина', () => {
-  it('демо-коллекция — четыре разных свитера «Товар» за 2 500 ₽, ссылка на каталог', () => {
+  it('демо-коллекция — четыре разных свитера «Товар» за 2 500 ₽, ссылка на страницу демо-товара', () => {
     const demo = demoCollection();
     expect(demo.products.map((item) => [item.title, item.price.amount, item.url])).toEqual(
-      Array.from({ length: 4 }, () => ['Товар', 250_000, '/catalog']),
+      [1, 2, 3, 4].map((n) => ['Товар', 250_000, `/product/merfy-demo-${n}`]),
     );
     expect(new Set(demo.products.map((item) => item.image)).size).toBe(4);
     expect(demo.products[0]?.image).toMatch(/^data:image\/svg\+xml,%3Csvg[^ ]+$/);

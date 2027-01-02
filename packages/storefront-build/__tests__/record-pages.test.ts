@@ -16,6 +16,7 @@ import {
   P1,
   P2,
   P3,
+  RECORD_SECTION,
   SITE_KEY,
   article,
   blog,
@@ -205,5 +206,57 @@ describe('совпавшие адреса записей', () => {
     const lost = recordInputs([product(P1), product(P2, { handle: P3 }), product(P3)], TEMPLATES);
     expect(routeDuplicates(lost)).toEqual([{ type: 'product', id: P3, path: '/product/sharf', page: null }]);
     expect(routeDuplicates(recordInputs(ALL, TEMPLATES))).toEqual([]);
+  });
+});
+
+describe('демо-товары пустого магазина: страницы /product/merfy-demo-<1..4>', () => {
+  const empty = recordInputs([], { product: [placed('product-1')] });
+  const demoPaths = [1, 2, 3, 4].map((n) => `/product/merfy-demo-${n}`);
+
+  it('в пустом магазине с показанным шаблоном товара — четыре демо-страницы, noindex', () => {
+    const routes = shopRoutes(empty).filter((route) => route.id === 'product');
+    expect(routes.map((route) => [route.path, route.file, route.noindex])).toEqual(
+      demoPaths.map((path) => [path, `${path.slice(1)}/index.html`, true]),
+    );
+    expect(routeOf('/product/merfy-demo-1', empty).record?.record).toMatchObject({
+      id: 'merfy-demo-1',
+      title: 'Товар',
+      url: '/product/merfy-demo-1',
+      price: money(250_000),
+      images: [],
+    });
+    expect(errorOf(() => routeOf('/catalog', empty))).toMatchObject({ code: 'page-unknown' });
+  });
+
+  it('без шаблона товара демо-страниц нет', () => {
+    const noTemplate = recordInputs([], {});
+    expect(shopRoutes(noTemplate).map((route) => route.path)).toEqual(['/']);
+  });
+
+  it('секции страницы демо-товара получают запись «Товар» и строку манифеста', async () => {
+    const requests: SectionRenderRequest[] = [];
+    const { row } = await renderShopPage(empty, '/product/merfy-demo-1', theme, recordPage(requests));
+    expect(requests[0]?.page).toMatchObject({
+      id: 'product',
+      path: '/product/merfy-demo-1',
+      record: { title: 'Товар', url: '/product/merfy-demo-1', price: money(250_000), images: [] },
+    });
+    expect(row).toMatchObject({
+      path: '/product/merfy-demo-1',
+      entity: { type: 'product', id: 'merfy-demo-1' },
+      deps: [SITE_KEY],
+    });
+  });
+
+  it('магазин с товарами без метки merfy:demo демо-страниц не получает; метка включает свитеры', () => {
+    const withProducts = recordInputs(ALL, TEMPLATES);
+    expect(shopRoutes(withProducts).some((route) => route.path.startsWith('/product/merfy-demo-'))).toBe(false);
+    const marked = recordInputs(ALL, {
+      ...TEMPLATES,
+      home: [{ id: 'home-1', section: RECORD_SECTION, settings: { product: 'merfy:demo:2' } }],
+    });
+    const demo = shopRoutes(marked).filter((route) => route.path.startsWith('/product/merfy-demo-'));
+    expect(demo).toHaveLength(4);
+    expect(demo[0]?.record?.type === 'product' ? demo[0].record.record.images : []).toHaveLength(1);
   });
 });

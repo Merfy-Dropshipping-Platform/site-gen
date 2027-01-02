@@ -1,6 +1,7 @@
 import {
   NOINDEX_PATHS,
   STAND_PAGE_PATH,
+  isDemoProductPath,
   type PageEntityType,
   type PageRow,
   type StorefrontManifest,
@@ -59,7 +60,7 @@ const escapeXml = (text: string): string => text.replace(/[&<>"']/g, (char) => X
 // — не в карте: у них noindex. Адрес сверяется без косой черты в конце.
 function isServicePage(path: string): boolean {
   const bare = path.length > 1 ? path.replace(/\/$/, '') : path;
-  return NOINDEX_PATHS.has(bare) || bare === STAND_PAGE_PATH;
+  return NOINDEX_PATHS.has(bare) || bare === STAND_PAGE_PATH || isDemoProductPath(bare);
 }
 // Адрес страницы — абсолютный, путь в нём закодирован (кириллица, пробелы): так требует формат карты.
 const urlOf = (publicUrl: string, path: string): string => new URL(path, publicUrl).href;
@@ -127,9 +128,10 @@ export interface SitemapSummary {
 export function sitemapSummary(manifest: StorefrontManifest, publicUrl: string): SitemapSummary {
   const groups = groupEntries(manifest.pages, publicUrl);
   const entries = GROUP_ORDER.flatMap((group) => groups.get(group) ?? []);
-  const counts = Object.fromEntries(
-    GROUP_ORDER.map((group) => [group, groups.get(group)?.length ?? 0]),
-  ) as Record<SitemapGroup, number>;
+  const counts = Object.fromEntries(GROUP_ORDER.map((group) => [group, groups.get(group)?.length ?? 0])) as Record<
+    SitemapGroup,
+    number
+  >;
   const updatedAt = latest(entries);
   return { counts, updatedAt: updatedAt === '' ? null : updatedAt };
 }

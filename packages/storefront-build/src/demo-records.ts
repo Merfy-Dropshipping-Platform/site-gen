@@ -1,4 +1,11 @@
-import { cardOfRecord, money, type CollectionRecord, type ProductRecord } from './records';
+import {
+  cardOfRecord,
+  money,
+  recordPath,
+  type CollectionRecord,
+  type ProductRecord,
+  type RecordEntryOf,
+} from './records';
 
 // Демо-записи полей товара и коллекции — как у пяти старых тем (theme-base PopularProducts.astro, DEMO_PRODUCTS):
 // свитеры синий, жёлтый, красный, зелёный, «Товар», 2 500 ₽. Показываются по метке в значении поля: её ставит
@@ -6,6 +13,7 @@ import { cardOfRecord, money, type CollectionRecord, type ProductRecord } from '
 // без товаров тоже получает демо-запись (placeholderProduct/placeholderCollection) — без цветной картинки, чтобы
 // шаблон нарисовал заглушку на токенах цветовой схемы. Метка — не адрес и не id записи: двоеточия в slug нет, с
 // товаром мерчанта не совпадёт. `merfy:demo:<n>` — n-й свитер по кругу (поля товара в соседних блоках разного цвета).
+// Ссылка демо-товара ведёт на его страницу /product/merfy-demo-<1..4>: маршрут есть в сборке, пока показаны демо-товары.
 export const DEMO_RECORD_VALUE = /^merfy:demo(?::(\d{1,3}))?$/;
 
 // Свитер старых тем (theme-base public/placeholders/sweater-*.svg): одна форма, три тона — светлый, основной, тёмный.
@@ -43,25 +51,38 @@ export const DEMO_PRODUCTS_COUNT = 4;
 
 const DEMO_PRICE = 250_000;
 
-const productOf = (position: number, images: string[]): ProductRecord => ({
-  id: `merfy-demo-${position + 1}`,
-  title: 'Товар',
-  slug: '',
-  url: '/catalog',
-  description: '',
-  price: money(DEMO_PRICE),
-  compareAtPrice: null,
-  images,
-  available: true,
-  preorder: false,
-  options: [],
-  variants: [],
-  collections: [],
-  updatedAt: '',
-});
+export const DEMO_PRODUCT_PATH_PREFIX = '/product/merfy-demo-';
+const DEMO_PRODUCT_SLUG_PREFIX = 'merfy-demo-';
+// Четыре демо-товара (свитеры по кругу): у каждого своя страница /product/merfy-demo-<1..4>.
+const demoSlot = (position: number): number =>
+  ((position % DEMO_PRODUCTS_COUNT) + DEMO_PRODUCTS_COUNT) % DEMO_PRODUCTS_COUNT;
+const demoProductSlug = (position: number): string => `${DEMO_PRODUCT_SLUG_PREFIX}${demoSlot(position) + 1}`;
+
+/** Адрес страницы демо-товара: /product/merfy-demo-<1..4>; true — это не товар мерчанта. */
+export const isDemoProductPath = (path: string): boolean => /^\/product\/merfy-demo-[1-9]\d*$/.test(path);
+
+const productOf = (position: number, images: string[]): ProductRecord => {
+  const slug = demoProductSlug(position);
+  return {
+    id: slug,
+    title: 'Товар',
+    slug,
+    url: recordPath.product(slug),
+    description: '',
+    price: money(DEMO_PRICE),
+    compareAtPrice: null,
+    images,
+    available: true,
+    preorder: false,
+    options: [],
+    variants: [],
+    collections: [],
+    updatedAt: '',
+  };
+};
 
 export function demoProduct(position: number): ProductRecord {
-  const image = SWEATER_IMAGES[position % SWEATER_IMAGES.length] ?? '';
+  const image = SWEATER_IMAGES[demoSlot(position)] ?? '';
   return productOf(position, [image]);
 }
 
@@ -95,6 +116,26 @@ export function placeholderCollection(): CollectionRecord {
   const products = Array.from({ length: DEMO_PRODUCTS_COUNT }, (_, position) => placeholderProduct(position));
   return collectionOf(products, 'Коллекция');
 }
+
+// Страница демо-товара (запись шаблона product): в пустом магазине — заглушка без фото, в магазине с меткой merfy:demo —
+// свитер по номеру. Запись не входит в индекс записей магазина: только маршрут /product/merfy-demo-<1..4>.
+export function demoProductEntry(position: number, placeholder: boolean): RecordEntryOf<'product'> {
+  const record = placeholder ? placeholderProduct(position) : demoProduct(position);
+  return {
+    type: 'product',
+    id: record.id,
+    path: record.url,
+    aliases: [],
+    entity: { type: 'product', id: record.id },
+    record,
+    seo: { title: record.title, description: record.description, image: record.images[0] ?? null },
+    deps: [],
+    updatedAt: record.updatedAt,
+  };
+}
+
+export const demoProductEntries = (placeholder: boolean): RecordEntryOf<'product'>[] =>
+  Array.from({ length: DEMO_PRODUCTS_COUNT }, (_, position) => demoProductEntry(position, placeholder));
 
 const DEMO_OF: Readonly<Record<string, (position: number) => object>> = {
   product: demoProduct,

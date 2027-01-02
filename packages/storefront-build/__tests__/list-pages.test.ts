@@ -119,7 +119,7 @@ describe('страницы N в сборке', () => {
       expect(found?.total).toBe(count);
       expect(found?.items[0]).toMatchObject({
         title: 'Товар',
-        url: '/catalog',
+        url: '/product/merfy-demo-1',
         image: null,
         images: [],
         price: money(250_000),

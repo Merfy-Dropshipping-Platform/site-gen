@@ -181,6 +181,9 @@
   записи шаблона по id, адресу или handle, иначе запись по умолчанию; `findPreviewRecord(inputs, type, id)` — та же
   запись без запасной: нет такой — `null` (снимок черновика сообщает, что товара нет, а не показывает другой);
   `pageInfoById(inputs, id, record)` — превью одного блока.
+- Демо-товары пустого магазина (`src/demo-records.ts`): карточки каталога и секций ведут на `/product/merfy-demo-<1..4>`
+  (`isDemoProductPath`). Маршруты есть в сборке при показанном шаблоне товара и в превью: четыре записи «Товар» —
+  заглушка без фото в пустом магазине или свитер по метке `merfy:demo`; в карту сайта не идут и с `noindex`.
 
 ## Примеры данных магазина для пробного рендера секций
 
@@ -241,7 +244,7 @@ nginx-minio-proxy). Две политики: обычная — `'self'`, хеш
   (копия — `storefront/test/list-canonical.json` раздачи): меняются вместе.
 - `page.list.facets.filters` (`list-filters.ts`) — фильтры одним видом, секция рисует их по `type`: `range` —
   `{ key, kind, type, label, params: { min, max }, min, max, clearUrl }` (рубли), остальные — `{ key, kind, type,
-  label, param, options, clearUrl }`, значение — `{ value, label, count, selected, url }`. `param` и `value` — адреса
+label, param, options, clearUrl }`, значение — `{ value, label, count, selected, url }`. `param` и `value` — адреса
   витрины (`badge`, `collection` со slug, `tag`, `filter.<ключ>`), `url` — первая страница списка с этим значением
   выбранным или снятым, `clearUrl` — без значений фильтра (ничего не выбрано — `null`). Незнакомые `kind` и поля
   проходят как есть; список незнакомого `kind` идёт параметром `filter.<param>`. Коллекции — только у `/catalog`.

@@ -1,4 +1,4 @@
-import type { PageEntityType, PageRow, StorefrontManifest } from '@merfy/storefront-build';
+import { isDemoProductPath, type PageEntityType, type PageRow, type StorefrontManifest } from '@merfy/storefront-build';
 import { cacheClassOf, contentTypeOf } from './content-types';
 import { FORMAT_VERSION, type FileRow, type RoutesTable } from './formats';
 import { hexOf } from './layout';
@@ -85,7 +85,8 @@ function departures(previous: StorefrontManifest, next: StorefrontManifest, unti
     return to === undefined ? [] : [[page.path, to] as const];
   });
   const removed = left.filter(
-    (page) => !nextEntities.has(entityKeyOf(page)) && GONE_ENTITY_TYPES.has(page.entity.type),
+    (page) =>
+      !nextEntities.has(entityKeyOf(page)) && GONE_ENTITY_TYPES.has(page.entity.type) && !isDemoProductPath(page.path),
   );
   return { moved, gone: removed.map((page) => [page.path, until] as const) };
 }

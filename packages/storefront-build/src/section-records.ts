@@ -1,4 +1,4 @@
-import { demoRecordOf } from './demo-records';
+import { demoRecordOf, placeholderCollection, placeholderProduct } from './demo-records';
 import type { CodeSection } from './inputs';
 import {
   BLOG_ARTICLES_MAX,
@@ -104,7 +104,9 @@ interface FieldRecords {
 
 const allProductsRule = (index: RecordIndex): FieldRecords => {
   const shown = shownProductsOf(index);
-  if (shown.length === 0) return { value: null, deps: [] };
+  if (shown.length === 0) {
+    return index.products.length === 0 ? { value: placeholderCollection(), deps: [] } : { value: null, deps: [] };
+  }
   const products = shown.map(productCard);
   const deps = uniqueDeps(shown.flatMap((found) => found.deps));
   return {
@@ -142,24 +144,51 @@ const allArticlesRule = (index: RecordIndex): FieldRecords => {
 const EMPTY_RULES: Readonly<Record<RecordFieldKind, (index: RecordIndex) => FieldRecords>> = {
   product: (index): FieldRecords => {
     const first = index.products[0];
-    return first === undefined ? { value: null, deps: [] } : { value: first.record, deps: first.deps };
+    if (first !== undefined) return { value: first.record, deps: first.deps };
+    return index.products.length === 0 ? { value: placeholderProduct(0), deps: [] } : { value: null, deps: [] };
   },
   collection: allProductsRule,
   blog: allArticlesRule,
   policy: (): FieldRecords => ({ value: null, deps: [] }),
 };
 
+// В магазине без товаров пустая коллекция не должна показывать «нет товаров»: в записи
+// подменяем только список карточек, название и описание коллекции остаются мерчанта.
+function withPlaceholderProducts(kind: RecordFieldKind, record: object): object {
+  if (kind !== 'collection') return record;
+  const products = Reflect.get(record, 'products');
+  if (Array.isArray(products) && products.length > 0) return record;
+  const demo = placeholderCollection();
+  return { ...record, products: demo.products, productsCount: demo.productsCount };
+}
+
+const placeholderField = (kind: RecordFieldKind): object | null =>
+  kind === 'product' ? placeholderProduct(0) : kind === 'collection' ? placeholderCollection() : null;
+
 // Записи одного поля: демо по метке темы из магазина, выбранная запись, запись страницы или правило пустого поля (Р8г-3).
+// В магазине без товаров пустые товар и коллекция получают демо-записи — витрина не остаётся без карточек.
 function fieldRecords(props: PageProps, kind: RecordFieldKind, value: unknown): FieldRecords {
   const demo = demoRecordOf(kind, value);
   if (demo !== null) return { value: demo, deps: [] };
   const index = props.records;
   if (index === undefined) return { value: null, deps: [] };
+  const emptyStore = index.products.length === 0;
   if (typeof value === 'string' && value !== '') {
     const found = chosenEntry(index, kind, value);
-    return found === null ? { value: null, deps: [] } : { value: found.record, deps: found.deps };
+    if (found === null) {
+      const placeholder = emptyStore ? placeholderField(kind) : null;
+      return { value: placeholder, deps: [] };
+    }
+    const record = emptyStore ? withPlaceholderProducts(kind, found.record) : found.record;
+    return { value: record, deps: found.deps };
   }
-  if (props.page.id === kind) return { value: props.page.record ?? null, deps: [] };
+  if (props.page.id === kind) {
+    const record = props.page.record ?? null;
+    return {
+      value: record !== null && emptyStore ? withPlaceholderProducts(kind, record) : record,
+      deps: [],
+    };
+  }
   return EMPTY_RULES[kind](index);
 }
 

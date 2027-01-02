@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { demoCollection, demoProduct } from '../src/demo-records';
+import { demoCollection, demoProduct, placeholderCollection, placeholderProduct } from '../src/demo-records';
 import { sectionInputTag } from '../src/input-tag';
 import { parseBuildInputs, type BuildInputs, type Entity } from '../src/inputs';
 import { renderShopPage, type ShopTheme } from '../src/page';
@@ -133,12 +133,17 @@ describe('записи полей секции', () => {
     expect(values.policy).toBeNull();
   });
 
-  it('записи нет, другой вид, нет индекса — null; товаров и статей нет — null', () => {
+  it('записи нет, другой вид, нет индекса — null; в пустом магазине — демо-товар и коллекция', () => {
     const missing = { product: 'missing', collection: 'sharf', posts: 'missing', policy: 'refund' };
     expect(sectionRecords(card(missing), HOME).values).toEqual(NONE);
     expect(sectionRecords(card({ product: P2 }), NO_PAGE_PROPS).values).toEqual(NONE);
     const bare = { ...NO_PAGE_PROPS, records: recordIndexOf([policy('privacy', 'Текст')]) };
-    expect(sectionRecords(card(EMPTY), bare).values).toEqual(NONE);
+    expect(sectionRecords(card(EMPTY), bare).values).toEqual({
+      product: placeholderProduct(0),
+      collection: placeholderCollection(),
+      posts: null,
+      policy: null,
+    });
   });
 
   it('deps — записи, которые показала секция, без повторов; запись страницы — нет: она уже в строке страницы', () => {
@@ -217,6 +222,67 @@ describe('записи полей секции', () => {
     expect(jsonOf(tag)).toMatchObject({
       data: { product: { id: P2, title: 'Плед', price: money(350000) }, page: null },
     });
+  });
+});
+
+// Магазин без товаров: пустые товар и коллекция получают демо-записи без цветных картинок —
+// шаблон секции рисует заглушку на токенах цветовой схемы. С товарами магазина правила выше не меняются.
+describe('магазин без товаров — демо-записи вместо пустоты', () => {
+  const EMPTY_HOME: PageProps = {
+    ...NO_PAGE_PROPS,
+    records: recordIndexOf([blog(B1), policy('privacy', 'Текст')]),
+  };
+
+  it('пустые поля — демо-товар и коллекция «Коллекция» с четырьмя карточками без фото', () => {
+    const records = sectionRecords(card(EMPTY), EMPTY_HOME);
+    expect(records.values.product).toEqual(placeholderProduct(0));
+    expect(records.values.collection).toEqual(placeholderCollection());
+    expect(records.values.product).toMatchObject({ title: 'Товар', images: [] });
+    expect(records.values.collection).toMatchObject({
+      title: 'Коллекция',
+      images: [],
+      productsCount: 4,
+    });
+    expect(records.deps).toEqual([]);
+  });
+
+  it('плитки галереи и коллекций получают демо-записи и не зависят от товаров', () => {
+    const gallery: PlacedSection = {
+      id: 'gallery-1',
+      name: 'shop:gallery',
+      hash: '',
+      settings: {},
+      blocks: [{ id: 'tile-1', type: 'tile', settings: {} }],
+      blockRecordFields: { tile: { product: 'product', collection: 'collection' } },
+    };
+    const blocks = sectionRecords(gallery, EMPTY_HOME).blocks;
+    expect(blocks['tile-1']).toEqual({
+      product: placeholderProduct(0),
+      collection: placeholderCollection(),
+    });
+  });
+
+  it('выбранная коллекция без товаров в пустом магазине получает демо-карточки, имя остаётся', () => {
+    const emptyCollection: PageProps = {
+      ...NO_PAGE_PROPS,
+      records: recordIndexOf([collection(C1, { productIds: [] })]),
+    };
+    const value = sectionRecords(card({ ...EMPTY, collection: C1 }), emptyCollection).values.collection;
+    expect(value).toMatchObject({ title: 'Кашемир', description: 'Тёплые шарфы', productsCount: 4 });
+    expect(value).toHaveProperty('products.length', 4);
+    expect(sectionRecords(card({ ...EMPTY, product: 'missing' }), emptyCollection).values.product).toEqual(
+      placeholderProduct(0),
+    );
+  });
+
+  it('в магазине с товарами пустая коллекция и отсутствующая запись — как раньше', () => {
+    const withProduct = recordIndexOf([product(P1, { collectionIds: [] }), collection(C1, { productIds: [] })]);
+    const props: PageProps = { ...NO_PAGE_PROPS, records: withProduct };
+    const found = withProduct.find('collection', C1);
+    expect(sectionRecords(card({ ...EMPTY, collection: C1 }), props).values.collection).toEqual(
+      found?.type === 'collection' ? found.record : null,
+    );
+    expect(sectionRecords(card({ ...EMPTY, collection: 'missing' }), props).values.collection).toBeNull();
   });
 });
 

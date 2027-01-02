@@ -1,10 +1,11 @@
 import { cardOfRecord, money, type CollectionRecord, type ProductRecord } from './records';
 
 // Демо-записи полей товара и коллекции — как у пяти старых тем (theme-base PopularProducts.astro, DEMO_PRODUCTS):
-// свитеры синий, жёлтый, красный, зелёный, «Товар», 2 500 ₽. Показываются только по метке в значении поля: её ставит
-// снимок темы из магазина (sites, theme-snapshot/snapshot-rules.ts) в блоки обычных страниц. Пустое поле живёт по
-// правилам section-records.ts, как раньше. Метка — не адрес и не id записи: двоеточия в slug нет, с товаром мерчанта не
-// совпадёт. `merfy:demo:<n>` — n-й свитер по кругу (поля товара в соседних блоках разного цвета).
+// свитеры синий, жёлтый, красный, зелёный, «Товар», 2 500 ₽. Показываются по метке в значении поля: её ставит
+// снимок темы из магазина (sites, theme-snapshot/snapshot-rules.ts) в блоки обычных страниц. Пустое поле в магазине
+// без товаров тоже получает демо-запись (placeholderProduct/placeholderCollection) — без цветной картинки, чтобы
+// шаблон нарисовал заглушку на токенах цветовой схемы. Метка — не адрес и не id записи: двоеточия в slug нет, с
+// товаром мерчанта не совпадёт. `merfy:demo:<n>` — n-й свитер по кругу (поля товара в соседних блоках разного цвета).
 export const DEMO_RECORD_VALUE = /^merfy:demo(?::(\d{1,3}))?$/;
 
 // Свитер старых тем (theme-base public/placeholders/sweater-*.svg): одна форма, три тона — светлый, основной, тёмный.
@@ -42,38 +43,57 @@ export const DEMO_PRODUCTS_COUNT = 4;
 
 const DEMO_PRICE = 250_000;
 
+const productOf = (position: number, images: string[]): ProductRecord => ({
+  id: `merfy-demo-${position + 1}`,
+  title: 'Товар',
+  slug: '',
+  url: '/catalog',
+  description: '',
+  price: money(DEMO_PRICE),
+  compareAtPrice: null,
+  images,
+  available: true,
+  preorder: false,
+  options: [],
+  variants: [],
+  collections: [],
+  updatedAt: '',
+});
+
 export function demoProduct(position: number): ProductRecord {
   const image = SWEATER_IMAGES[position % SWEATER_IMAGES.length] ?? '';
-  return {
-    id: `merfy-demo-${position + 1}`,
-    title: 'Товар',
-    slug: '',
-    url: '/catalog',
-    description: '',
-    price: money(DEMO_PRICE),
-    compareAtPrice: null,
-    images: [image],
-    available: true,
-    preorder: false,
-    options: [],
-    variants: [],
-    collections: [],
-    updatedAt: '',
-  };
+  return productOf(position, [image]);
 }
 
-export function demoCollection(): CollectionRecord {
-  const products = Array.from({ length: DEMO_PRODUCTS_COUNT }, (_, position) => cardOfRecord(demoProduct(position)));
+// Автоматический демо-режим пустого магазина (товаров мерчанта ещё нет): товар без фото.
+// Шаблон секции сам рисует заглушку на токенах темы (`bg-muted`, `text-muted-foreground`),
+// поэтому она подстраивается под цветовую схему дизайна; свитеры остаются у метки merfy:demo.
+export function placeholderProduct(position: number): ProductRecord {
+  return productOf(position, []);
+}
+
+const collectionOf = (products: readonly ProductRecord[], title: string): CollectionRecord => {
+  const cards = products.map((product) => cardOfRecord(product));
   return {
     id: '',
-    title: '',
+    title,
     slug: '',
     url: '/catalog',
     description: '',
     images: [],
-    productsCount: products.length,
-    products,
+    productsCount: cards.length,
+    products: cards,
   };
+};
+
+export function demoCollection(): CollectionRecord {
+  const products = Array.from({ length: DEMO_PRODUCTS_COUNT }, (_, position) => demoProduct(position));
+  return collectionOf(products, '');
+}
+
+export function placeholderCollection(): CollectionRecord {
+  const products = Array.from({ length: DEMO_PRODUCTS_COUNT }, (_, position) => placeholderProduct(position));
+  return collectionOf(products, 'Коллекция');
 }
 
 const DEMO_OF: Readonly<Record<string, (position: number) => object>> = {

@@ -85,12 +85,70 @@ describe('страницы N в сборке', () => {
   });
 
   // Саботаж Б11а-3 (страниц 0 без max(1, …) и aliases …/page/1 записи): карточные тесты это не проверяют.
-  it('пустой список — одна страница; вторые адреса первой страницы — …/page/1', async () => {
-    const empty = recordInputs([KASHEMIR, blog(B1)], { catalog: list(2), collection: list(2) });
-    const found = await listAt('/catalog', empty);
-    expect([found?.total, found?.pages, found?.links]).toEqual([0, 1, [{ page: 1, url: '/catalog', current: true }]]);
-    const kashemir = await renderShopPage(empty, '/collections/kashemir', theme, recordPage());
+  it('пустой список коллекции — одна страница; вторые адреса первой страницы — …/page/1', async () => {
+    const emptyCollection = recordInputs(
+      [product(ID(101), { collectionIds: [] }), collection(C1, { productIds: [] }), blog(B1)],
+      {
+        catalog: list(2),
+        collection: list(2),
+      },
+    );
+    const found = await listAt('/collections/kashemir', emptyCollection);
+    expect([found?.total, found?.pages, found?.links]).toEqual([
+      0,
+      1,
+      [{ page: 1, url: '/collections/kashemir', current: true }],
+    ]);
+    const kashemir = await renderShopPage(emptyCollection, '/collections/kashemir', theme, recordPage());
     expect(kashemir.row.aliases).toEqual([`/collections/${C1}`, '/collections/kashemir/page/1']);
+  });
+
+  it('пустой магазин — в каталоге, коллекции и на главной демо-карточки вместо пустого списка', async () => {
+    const empty = recordInputs([collection(C1, { productIds: [] })], {
+      catalog: list(3),
+      collection: list(2),
+      home: list(4),
+    });
+    for (const [path, count] of [
+      ['/catalog', 3],
+      ['/collections/kashemir', 2],
+      ['/', 4],
+    ] as const) {
+      const found = await listAt(path, empty);
+      expect(found?.items).toHaveLength(count);
+      expect(found?.total).toBe(count);
+      expect(found?.items[0]).toMatchObject({
+        title: 'Товар',
+        url: '/catalog',
+        image: null,
+        images: [],
+        price: money(250_000),
+      });
+    }
+    const catalog = await listAt('/catalog', empty);
+    expect(catalog?.facets?.price).toEqual({ min: money(250_000), max: money(250_000) });
+    expect(catalog?.facets?.filters.some((filter) => filter.key === 'price')).toBe(true);
+  });
+
+  it('пустой магазин: пустой ответ сервиса с параметрами не убирает демо-карточки', () => {
+    const empty = recordInputs([], { catalog: list(2) });
+    const source: ListSource = {
+      kind: 'products',
+      url: '/catalog',
+      pages: 'built',
+      collectionId: null,
+      catalog: true,
+      perPage: 2,
+    };
+    const query = parseListQuery(new URLSearchParams('sort=price_asc'));
+    const found = pageListOf(recordIndex(empty), empty, source, query, {
+      ids: [],
+      total: 0,
+      facets: { price: null, groups: [] },
+    });
+    expect(found.items).toHaveLength(2);
+    expect(found.total).toBe(2);
+    expect(found.items[0]).toMatchObject({ title: 'Товар', image: null });
   });
 
   it('без per-page — 24 товара на странице: страниц N нет', () => {

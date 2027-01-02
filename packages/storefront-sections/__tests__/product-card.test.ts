@@ -343,6 +343,37 @@ describe.each(SECTIONS)('«%s»: параметры карточки', (name) =>
     expect(source.match(/<img /g)).toHaveLength(2);
   });
 
+  it('демо-товары пустого магазина — карточки «Товар» 2 500 ₽ без фото, без пустого состояния', async () => {
+    const demo: ListProductCard[] = [1, 2].map((n) => ({
+      ...CARDS[1]!,
+      id: `merfy-demo-${n}`,
+      title: 'Товар',
+      url: '/catalog',
+      price: money(250_000),
+      compareAtPrice: null,
+      image: null,
+      images: [],
+      available: true,
+      preorder: false,
+      variantId: null,
+      colors: [],
+      hasVariants: false,
+    }));
+    const variant: Variant =
+      name === 'catalog'
+        ? { list: LIST({ items: demo, total: 2, totalLabel: '2 товара' }) }
+        : name === 'collection'
+          ? { list: COLLECTION_LIST({ items: demo, total: 2, totalLabel: '2 товара' }) }
+          : { collection: { ...COLLECTION, products: demo, productsCount: 2 } };
+    const source = await html(name, variant);
+    expect(cardTags(source)).toHaveLength(2);
+    expect(source).toContain('Товар');
+    expect(source).toContain(money(250_000).text);
+    expect(source).not.toContain('Ничего не нашли');
+    expect(source).not.toContain('В этой коллекции пока нет товаров');
+    expect(source).not.toContain('<img ');
+  });
+
   it('образцы цветов: у товара с цветами — SVG-заливка каждого цвета, «Нет» — ни одного', async () => {
     const withColors = await html(name, { settings: { swatches: 'circle' } });
     expect(withColors).toContain('fill="#1d4ed8"');
@@ -414,14 +445,17 @@ describe.each(SECTIONS)('«%s»: параметры карточки', (name) =>
     expect(hover).toContain('focus-visible:opacity-100');
   });
 
-  it.each(['button', 'hover'])('«Стиль кнопки» действует и в режиме «%s»: вид кнопки по значению у сетки', async (mode) => {
-    const [add = ''] = buttons(await html(name, { settings: { 'quick-add': mode } }), 'cart.add');
-    const classes = attr(add, 'class') ?? '';
-    for (const style of ['primary', 'secondary', 'link'])
-      expect(classes, style).toContain(`in-data-[button-style=${style}]:bg-`);
-    // Заливка и рамка основной кнопки не заданы без значения: иначе стиль «Ссылка» остался бы с заливкой.
-    expect(classes.split(/\s+/)).not.toContain('bg-primary');
-  });
+  it.each(['button', 'hover'])(
+    '«Стиль кнопки» действует и в режиме «%s»: вид кнопки по значению у сетки',
+    async (mode) => {
+      const [add = ''] = buttons(await html(name, { settings: { 'quick-add': mode } }), 'cart.add');
+      const classes = attr(add, 'class') ?? '';
+      for (const style of ['primary', 'secondary', 'link'])
+        expect(classes, style).toContain(`in-data-[button-style=${style}]:bg-`);
+      // Заливка и рамка основной кнопки не заданы без значения: иначе стиль «Ссылка» остался бы с заливкой.
+      expect(classes.split(/\s+/)).not.toContain('bg-primary');
+    },
+  );
 
   it('кнопки на телефоне не ниже 44 px: у быстрого добавления h-11, у сердечка size-11', async () => {
     const source = await html(name, { settings: { 'quick-add': 'count' } });

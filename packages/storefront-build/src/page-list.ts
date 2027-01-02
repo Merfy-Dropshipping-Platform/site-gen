@@ -1,3 +1,4 @@
+import { placeholderProduct } from './demo-records';
 import { StorefrontBuildError } from './errors';
 import type { BuildInputs } from './inputs';
 import { z } from 'zod';
@@ -258,12 +259,21 @@ function collectionProductsOf(index: RecordIndex, inputs: ListInputs, collection
   return found.flatMap((entry) => (entry?.type === 'product' ? [entry.record] : []));
 }
 
+const demoProductsOf = (perPage: number): ProductRecord[] =>
+  Array.from({ length: Math.max(1, perPage) }, (_, position) => placeholderProduct(position));
+
 const productsOf = (
   index: RecordIndex,
   inputs: ListInputs,
   source: Extract<ListSource, { kind: 'products' }>,
-): ProductRecord[] =>
-  source.collectionId === null ? catalogProductsOf(index) : collectionProductsOf(index, inputs, source.collectionId);
+): ProductRecord[] => {
+  // Магазин без товаров: список страницы показывает демо-карточки, как старые темы,
+  // пока мерчант не добавит товары. Записи магазина при этом не меняются.
+  if (index.products.length === 0) return demoProductsOf(source.perPage);
+  return source.collectionId === null
+    ? catalogProductsOf(index)
+    : collectionProductsOf(index, inputs, source.collectionId);
+};
 
 // Статьи блога (Р11а-8): новые сверху по publishedAt ?? updatedAt, при равенстве — по id (Р8а-14).
 const publicationDataSchema = z.object({
@@ -335,7 +345,7 @@ const groupKeyOf = (name: string): string => name.trim().toLowerCase().replace(/
 
 // Группы вариантов — по опциям всех товаров магазина (Р11а-9): подпись — первое встреченное название, порядок групп —
 // по первому появлению, значения — без повторов, по алфавиту.
-function groupsOf(index: RecordIndex, query: ListQuery): ListFacets['groups'] {
+function groupsOf(records: readonly ProductRecord[], query: ListQuery): ListFacets['groups'] {
   const groups = new Map<string, { name: string; values: Set<string> }>();
   const addOption = (option: ProductOption): void => {
     const key = groupKeyOf(option.name);
@@ -344,8 +354,8 @@ function groupsOf(index: RecordIndex, query: ListQuery): ListFacets['groups'] {
     option.values.forEach((value) => group.values.add(value.value));
     groups.set(key, group);
   };
-  for (const entry of index.products) {
-    entry.record.options.forEach(addOption);
+  for (const record of records) {
+    record.options.forEach(addOption);
   }
   return [...groups.entries()].map(([key, group]) => ({
     key,
@@ -354,8 +364,8 @@ function groupsOf(index: RecordIndex, query: ListQuery): ListFacets['groups'] {
   }));
 }
 
-function priceRangeOf(index: RecordIndex): ListFacets['price'] {
-  const prices = index.products.map((entry) => entry.record.price.amount);
+function priceRangeOf(records: readonly ProductRecord[]): ListFacets['price'] {
+  const prices = records.map((record) => record.price.amount);
   if (prices.length === 0) return null;
   return { min: money(Math.min(...prices)), max: money(Math.max(...prices)) };
 }
@@ -417,9 +427,11 @@ function facetsOf(
   source: ProductsSource,
   records: readonly ProductRecord[],
 ): ListFacets {
+  // В пустом магазине значения фильтров считаются по демо-выборке списка, а не по пустым записям.
+  const allRecords = index.products.length === 0 ? records : index.products.map((entry) => entry.record);
   return {
-    price: priceRangeOf(index),
-    groups: groupsOf(index, query),
+    price: priceRangeOf(allRecords),
+    groups: groupsOf(allRecords, query),
     collections: source.catalog ? collectionsOf(index, query) : [],
     filters: snapshotFiltersOf(index, query, source, records),
   };
@@ -488,12 +500,14 @@ export function pageListOf(
   const records = source.kind === 'products' ? productsOf(index, inputs, source) : [];
   const products = records.map((record) => listProductCardOf(record));
   const articles = source.kind === 'articles' ? articleCardsOf(index, inputs, source.blogId) : [];
-  const total = listed?.total ?? products.length + articles.length;
+  // В пустом магазине ответ product service пуст — его запрос с фильтром не должен убирать демо-карточки.
+  const effectiveListed = source.kind === 'products' && index.products.length === 0 ? null : listed;
+  const total = effectiveListed?.total ?? products.length + articles.length;
   const pages = Math.max(1, Math.ceil(total / source.perPage));
   if (query.page > pages) throw new StorefrontBuildError('page-unknown', 'страница списка больше последней');
   return {
     kind: source.kind,
-    items: itemsOf(index, source, query, listed, products, articles),
+    items: itemsOf(index, source, query, effectiveListed, products, articles),
     total,
     totalLabel: countLabelOf(source.kind, total),
     pages,
@@ -505,7 +519,7 @@ export function pageListOf(
     links: linksOf(source, query, query.page, pages),
     query,
     sorts: sortsOf(source, query),
-    facets: facetsOfPage(index, query, source, listed, records),
+    facets: facetsOfPage(index, query, source, effectiveListed, records),
   };
 }
 

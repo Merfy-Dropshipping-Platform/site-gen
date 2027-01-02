@@ -35,6 +35,14 @@ describe("decideSiteCreation", () => {
     });
   });
 
+  it("shopsLimit null (персональный безлимит) — можно при любом числе магазинов", () => {
+    const unlimited: BillingEntitlements = { ...active, shopsLimit: null };
+    expect(decideSiteCreation(unlimited, 1000)).toEqual({
+      allowed: true,
+      limit: null,
+    });
+  });
+
   it("витрина приостановлена (frozen / canceled) — account_frozen раньше лимита", () => {
     expect(
       decideSiteCreation({ ...active, storefrontSuspended: true }, 5),
@@ -97,6 +105,26 @@ describe("BillingClient.readEntitlements: права + «биллинг отве
     expect(reading.known).toBe(true);
     expect(reading.entitlements).toEqual(await c.getEntitlements("t1"));
     expect(reading.entitlements.shopsLimit).toBe(3);
+  });
+
+  it("shopsLimit null от биллинга сохраняется как персональный безлимит", async () => {
+    const c = client(
+      { success: true, accountId: "a" },
+      {
+        success: true,
+        shopsLimit: null,
+        staffLimit: 2,
+        frozen: false,
+        status: "active",
+      },
+    );
+    const reading = await c.readEntitlements("t1");
+    expect(reading.known).toBe(true);
+    expect(reading.entitlements.shopsLimit).toBeNull();
+    expect(decideSiteCreation(reading.entitlements, 1000)).toEqual({
+      allowed: true,
+      limit: null,
+    });
   });
 
   it.each([

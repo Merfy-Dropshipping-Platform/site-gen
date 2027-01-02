@@ -12,7 +12,7 @@ import { firstValueFrom, timeout, catchError, of } from "rxjs";
 import { BILLING_RMQ_SERVICE, USER_RMQ_SERVICE } from "../constants";
 
 export interface BillingEntitlements {
-  shopsLimit: number;
+  shopsLimit: number | null;
   staffLimit: number;
   frozen: boolean;
   /**
@@ -55,10 +55,10 @@ export type SiteCreationRefusal =
   | "shops_limit_reached";
 
 export type SiteCreationDecision =
-  | { allowed: true; limit: number }
+  | { allowed: true; limit: number | null }
   | {
       allowed: false;
-      limit: number;
+      limit: number | null;
       reason: SiteCreationRefusal;
       /** Детали отказа для ответа клиенту (для лимита — `limit/current`, как в 402 шлюза). */
       details: Record<string, unknown>;
@@ -100,7 +100,7 @@ const SITE_CREATION_RULES: readonly SiteCreationRule[] = [
   { reason: "account_frozen", refuses: (e) => isStorefrontSuspended(e) },
   {
     reason: "shops_limit_reached",
-    refuses: (e, n) => n >= e.shopsLimit,
+    refuses: (e, n) => e.shopsLimit !== null && n >= e.shopsLimit,
     details: (e, n) => ({ limit: e.shopsLimit, current: n }),
   },
 ];
@@ -148,10 +148,10 @@ export class BillingClient {
     try {
       const result = await firstValueFrom(
         this.userClient
-          .send<{ success: boolean; accountId: string | null }>(
-            "user.get_tenant_billing_account",
-            { tenantId },
-          )
+          .send<{
+            success: boolean;
+            accountId: string | null;
+          }>("user.get_tenant_billing_account", { tenantId })
           .pipe(
             timeout(3000),
             catchError((err) => {
@@ -217,7 +217,10 @@ export class BillingClient {
 
       return {
         entitlements: {
-          shopsLimit: answer?.shopsLimit ?? 1,
+          // null — персональный безлимит от billing; отсутствие поля в старом
+          // ответе по-прежнему даёт тарифный минимум 1, а не безлимит.
+          shopsLimit:
+            answer?.shopsLimit === null ? null : (answer?.shopsLimit ?? 1),
           staffLimit: answer?.staffLimit ?? 1,
           frozen: answer?.frozen ?? false,
           storefrontSuspended: answer?.storefrontSuspended,
@@ -244,7 +247,7 @@ export class BillingClient {
   async canCreateSite(
     tenantId: string,
     currentSiteCount: number,
-  ): Promise<{ allowed: boolean; limit: number; reason?: string }> {
+  ): Promise<{ allowed: boolean; limit: number | null; reason?: string }> {
     const decision = decideSiteCreation(
       await this.getEntitlements(tenantId),
       currentSiteCount,
